@@ -9,7 +9,7 @@ Reference: github.com/Avalanche-io/c4/c4m/manifest.go
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from fnmatch import fnmatch
 
 from .entry import NULL_SIZE, NULL_TIMESTAMP, Entry, _human_size, is_path_name, is_null_timestamp
@@ -60,21 +60,73 @@ class Manifest:
         return NotImplemented  # type: ignore[no-any-return]
 
     def filter(self, pattern_or_func: str | Callable[[str, Entry], bool]) -> Manifest:
-        """Return a new Manifest with filtered entries.
+        """Return the c4m of the filesystem holding the selected entries.
 
         If pattern_or_func is a string, glob-match against full path.
         If callable, call with (path, entry) and keep if True.
+
+        The result holds every selected entry and every folder above one,
+        each this manifest's own line (copied; this manifest is unchanged):
+
+        - a file, link or range keeps its line as stated, nulls included,
+          and a kept range its ID list;
+        - a folder keeps its mode; its size and C4 ID are derived from what
+          the result holds, never copied, so a folder left with nothing is
+          size 0 with the empty listing's C4 ID;
+        - a folder whose derived C4 ID equals this manifest's for it is
+          unchanged and keeps its stated time, a null one included; any
+          other folder takes the time of the call, read once, UTC, whole
+          seconds. No time is derived from contents.
+
+        The Go reference's FilterByPath and c4 intersect follow the same
+        rule. Through 1.0.26 filter kept only the selected entries, at their
+        depths, with none of the folders above them, so its written text
+        read back at other paths: under a file, under no folder, or, when a
+        predicate kept a folder and a deeper file, under that folder.
         """
-        kept: list[Entry] = []
+        from copy import deepcopy
+
+        from .scanner import _compute_dir_id
+
+        keep: Callable[[str, Entry], bool]
         if isinstance(pattern_or_func, str):
-            for path, entry in self.flat_entries():
-                if fnmatch(path, pattern_or_func):
-                    kept.append(entry)
+            pattern = pattern_or_func
+            keep = lambda path, entry: fnmatch(path, pattern)  # noqa: E731
         else:
-            for path, entry in self.flat_entries():
-                if pattern_or_func(path, entry):
-                    kept.append(entry)
+            keep = pattern_or_func
+
+        flat = list(self.flat_entries())
+        present: set[str] = set()
+        for path, entry in flat:
+            if not keep(path, entry):
+                continue
+            q = path
+            while q and q not in present:
+                present.add(q)
+                q = q.rsplit("/", 1)[0] if "/" in q else ""
+        if not present:
+            return Manifest()
+
+        now = _filter_now().astimezone(timezone.utc).replace(microsecond=0)
+        kept: list[Entry] = []
+        stated: dict[int, Entry] = {}  # result index of a folder -> its line here
+        for path, entry in flat:
+            if path in present:
+                if entry.is_dir():
+                    stated[len(kept)] = entry
+                kept.append(deepcopy(entry))
         result = Manifest(entries=kept)
+        # Deepest first, so each listing is read with its children's final
+        # lines; a folder's time doesn't enter its own C4 ID, only its
+        # parent's, so it is set once its C4 ID is known.
+        for i in sorted(stated, key=lambda j: -kept[j].depth):
+            folder = kept[i]
+            children = _get_directory_children(kept, folder, i)
+            _compute_dir_id(kept, i, children)
+            folder.size = NULL_SIZE
+            folder.size = _calculate_directory_size(folder, children)
+            if folder.c4id != stated[i].c4id:
+                folder.timestamp = now
         # The ID lists of the ranges kept, as Go's FilterByPath keeps them;
         # through 2026-11-13 the filtered manifest carried none.
         result._range_data = range_data_for(kept, self._range_data)
@@ -328,6 +380,12 @@ class Manifest:
         """Deep copy of this manifest."""
         from copy import deepcopy
         return deepcopy(self)
+
+
+# The clock filter reads, once per call, for the time of the folders it
+# changes. Tests set it.
+def _filter_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def range_data_for(

@@ -329,26 +329,25 @@ class TestFilter:
         m = _sample_manifest()
         result = m.filter("*.go")
         paths = [p for p, _ in result.flat_entries()]
-        assert "main.go" in paths
-        assert "util.go" in paths
+        # The folder above each match is kept, so the files read back under
+        # src/. Through 1.0.26 src/ was dropped and they read as "main.go".
+        assert paths == ["src", "src/main.go", "src/util.go"]
 
     def test_glob_exr(self):
         m = _sample_manifest()
         result = m.filter("*.exr")
-        assert len(result) == 1
-        assert result[0].name == "logo.exr"
+        assert [p for p, _ in result.flat_entries()] == ["assets", "assets/logo.exr"]
 
     def test_nested_glob(self):
         m = _sample_manifest()
         result = m.filter("src/*")
         paths = [p for p, _ in result.flat_entries()]
-        assert "main.go" in paths
+        assert "src/main.go" in paths and "src" in paths
 
     def test_lambda_filter(self):
         m = _sample_manifest()
         big = m.filter(lambda p, e: e.size > 1_000_000_000)
-        assert len(big) == 1
-        assert big[0].name == "logo.exr"
+        assert [p for p, _ in big.flat_entries()] == ["assets", "assets/logo.exr"]
 
     def test_lambda_filter_no_match(self):
         m = _sample_manifest()
