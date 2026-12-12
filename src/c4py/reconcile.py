@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import stat
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -39,6 +40,9 @@ class ReconcilePlan:
 
     operations: list[ReconcileOp] = field(default_factory=list)
     missing: list[C4ID] = field(default_factory=list)  # content needed but not in store
+    # Files whose C4 ID the description leaves null: no content is named, so
+    # an existing one is left as it is and a missing one is not created.
+    skipped: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -50,6 +54,9 @@ class ReconcileResult:
     updated: int = 0
     skipped: int = 0
     errors: list[str] = field(default_factory=list)
+    # The files counted in skipped: their C4 ID is null, so each was left
+    # as it is, or not created.
+    skipped_paths: list[str] = field(default_factory=list)
 
 
 # Type alias for the progress callback.
@@ -88,7 +95,8 @@ def reconcile(
 
     # Build the plan. Planning reads the folder and the store and changes
     # nothing.
-    plan = _build_plan(manifest, directory, store)
+    plan, skipped = _build_plan(manifest, directory, store)
+    plan.skipped = skipped
 
     # One rule, checked once, before the first change: reconcile removes a
     # file only when the description, read in full, says the folder that
@@ -98,11 +106,45 @@ def reconcile(
     # _refuse_incomplete).
     _refuse_incomplete(manifest, plan, missing_content=not dry_run)
 
+    # Files with a null C4 ID name no content: left as they are, none
+    # created, and named in one warning (see _warn_skipped).
+    _warn_skipped(skipped, directory)
+
     if dry_run:
         return plan
 
     # Execute.
-    return _execute_plan(plan, directory, store, manifest, progress)
+    result = _execute_plan(plan, directory, store, manifest, progress)
+    result.skipped = len(skipped)
+    result.skipped_paths = skipped
+    return result
+
+
+# How many skipped paths the warning names; the count gives the rest.
+_SHOWN = 5
+
+
+def _warn_skipped(paths: list[str], directory: Path) -> None:
+    """Name the files left as they are because their C4 ID is null.
+
+    One UserWarning, worded as the Go reference's narration: the count, the
+    first five paths, and how many more. A caller can see, filter or raise it
+    with the standard ``warnings`` module. Through 1.0.26 an existing such
+    file counted as updated, a missing one was created empty, and none was
+    named.
+    """
+    if not paths:
+        return
+    if len(paths) == 1:
+        message = f"skipped: {directory}/: 1 entry with a null C4 ID, left as it is: {paths[0]}"
+    else:
+        more = len(paths) - _SHOWN
+        message = (
+            f"skipped: {directory}/: {len(paths)} entries with a null C4 ID, left as they are: "
+            + ", ".join(paths[:_SHOWN])
+            + (f", and {more} more" if more > 0 else "")
+        )
+    warnings.warn(message, UserWarning, stacklevel=3)
 
 
 # ------------------------------------------------------------------
@@ -190,7 +232,9 @@ def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_conte
         raise ValueError("nothing was written or removed: " + "\n".join(problems))
 
 
-def _build_plan(manifest: Manifest, directory: Path, store: Store) -> ReconcilePlan:
+def _build_plan(
+    manifest: Manifest, directory: Path, store: Store
+) -> tuple[ReconcilePlan, list[str]]:
     """Compare manifest against *directory* and produce a ``ReconcilePlan``."""
     plan = ReconcilePlan()
 
@@ -228,8 +272,15 @@ def _build_plan(manifest: Manifest, directory: Path, store: Store) -> ReconcileP
     # nothing from the store, so it is checked first: missing lists only
     # content a create or update would have to read. Through 1.0.26 a file
     # already in place counted as missing whenever the store lacked it.
+    skipped: list[str] = []
     for rel_path, c4id in desired_files.items():
-        if rel_path in existing_files and c4id is not None:
+        # A null C4 ID names no content: nothing to write, as in the Go
+        # reference. The file is left as it is, or not created, and named.
+        if c4id is None:
+            skipped.append(rel_path)
+            continue
+
+        if rel_path in existing_files:
             full = directory / rel_path
             if full.is_file() and identify_file(str(full)) == c4id:
                 continue  # already up to date
@@ -253,7 +304,7 @@ def _build_plan(manifest: Manifest, directory: Path, store: Store) -> ReconcileP
         if d not in desired_dirs:
             plan.operations.append(ReconcileOp(type="rmdir", path=d))
 
-    return plan
+    return plan, sorted(skipped)
 
 
 def _execute_plan(
