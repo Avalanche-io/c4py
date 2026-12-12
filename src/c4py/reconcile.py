@@ -255,9 +255,21 @@ def _build_plan(
             for fname in filenames:
                 existing_files.add(str(rel / fname) if str(rel) != "." else fname)
 
+    # A name that changes kind. A non-folder is removed just before a folder
+    # is made at its path, and a file is created just after the emptied
+    # folder at its path is removed. Nothing else moves. Through 1.0.26 every
+    # mkdir came before every removal and every create before every rmdir,
+    # so one run removed the old kind, failed to make the new one, and left
+    # the name in neither state.
+    file_to_dir = desired_dirs & existing_files
+    dir_to_file = set(desired_files) & existing_dirs
+    after_rmdir: dict[str, ReconcileOp] = {}
+
     # 1. Directories to create (parents before children — sorted order gives us that).
     for d in sorted(desired_dirs):
         if d not in existing_dirs:
+            if d in file_to_dir:
+                plan.operations.append(ReconcileOp(type="remove", path=d))
             plan.operations.append(ReconcileOp(type="mkdir", path=d))
 
     # 2. Files to create or update. A file already holding its content needs
@@ -281,20 +293,24 @@ def _build_plan(
             plan.missing.append(c4id)
             continue
 
-        if rel_path not in existing_files:
+        if rel_path in dir_to_file:
+            after_rmdir[rel_path] = ReconcileOp(type="create", path=rel_path)
+        elif rel_path not in existing_files:
             plan.operations.append(ReconcileOp(type="create", path=rel_path))
         else:
             plan.operations.append(ReconcileOp(type="update", path=rel_path))
 
     # 3. Extra files to remove (present on disk but absent from manifest).
     for rel_path in sorted(existing_files):
-        if rel_path not in desired_files:
+        if rel_path not in desired_files and rel_path not in file_to_dir:
             plan.operations.append(ReconcileOp(type="remove", path=rel_path))
 
     # 4. Extra directories to remove (deepest first).
     for d in sorted(existing_dirs, key=lambda p: p.count("/"), reverse=True):
         if d not in desired_dirs:
             plan.operations.append(ReconcileOp(type="rmdir", path=d))
+            if d in after_rmdir:
+                plan.operations.append(after_rmdir[d])
 
     return plan, sorted(skipped)
 
