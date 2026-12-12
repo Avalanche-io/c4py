@@ -238,3 +238,17 @@ def test_reconcile_refuses_a_folded_range_in_the_same_check(tmp_path):
         reconcile(str(folded), folder, store=FSStore(tmp_path / "store"))
     assert _snapshot(folder) == {"keep.txt": b"keep\n"}
 
+
+
+def test_a_dry_run_lists_missing_content_without_raising(tmp_path):
+    # The module's promise: "If the store is missing any required objects
+    # the caller gets a clear list of what is absent so it can be fetched
+    # before retrying." A dry run returns that list on the plan, and
+    # changes nothing; only a run that would change the folder refuses.
+    before, after = _swap(tmp_path)
+    work = tmp_path / "work"
+    shutil.copytree(before, work)
+    snap = _snapshot(work)
+    plan = reconcile(scan(after), work, store=FSStore(tmp_path / "empty-store"), dry_run=True)
+    assert len(plan.missing) == 2
+    assert _snapshot(work) == snap
