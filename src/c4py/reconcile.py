@@ -40,6 +40,9 @@ class ReconcilePlan:
 
     operations: list[ReconcileOp] = field(default_factory=list)
     missing: list[C4ID] = field(default_factory=list)  # content needed but not in store
+    # Files whose C4 ID the description leaves null: no content is named, so
+    # an existing one is left as it is and a missing one is not created.
+    skipped: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -51,6 +54,9 @@ class ReconcileResult:
     updated: int = 0
     skipped: int = 0
     errors: list[str] = field(default_factory=list)
+    # The files counted in skipped: their C4 ID is null, so each was left
+    # as it is, or not created.
+    skipped_paths: list[str] = field(default_factory=list)
 
 
 # Type alias for the progress callback.
@@ -90,6 +96,7 @@ def reconcile(
     # Build the plan. Planning reads the folder and the store and changes
     # nothing.
     plan, skipped = _build_plan(manifest, directory, store)
+    plan.skipped = skipped
 
     # One rule, checked once, before the first change: reconcile removes a
     # file only when the description, read in full, says the folder that
@@ -109,6 +116,7 @@ def reconcile(
     # Execute.
     result = _execute_plan(plan, directory, store, manifest, progress)
     result.skipped = len(skipped)
+    result.skipped_paths = skipped
     return result
 
 
