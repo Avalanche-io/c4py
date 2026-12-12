@@ -24,7 +24,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .decoder import load
+from .decoder import _refuse_base, load
 from .encoder import dump
 from .manifest import Manifest
 from .store import FSStore, Store, open_store
@@ -160,9 +160,14 @@ def _resolve_manifest_and_path(
 ) -> tuple[Manifest, str | None]:
     """Return (manifest, original_file_path_or_None)."""
     if isinstance(manifest_or_path, Manifest):
-        return manifest_or_path, None
-    path = str(manifest_or_path)
-    return load(path), path
+        m, path = manifest_or_path, None
+    else:
+        path = str(manifest_or_path)
+        m = load(path)
+    # A bundle of a c4m naming an external base would lack the base's
+    # objects: refused, naming the base.
+    _refuse_base(m, "pool")
+    return m, path
 
 
 def _copy_store_objects(

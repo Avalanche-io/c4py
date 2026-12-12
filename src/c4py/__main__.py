@@ -70,8 +70,17 @@ def _cmd_diff(args: argparse.Namespace) -> int:
             print(f"error: {p}: no such file", file=sys.stderr)
             return 1
 
-    old_manifest = load(old_path)
-    new_manifest = load(new_path)
+    from .decoder import _refuse_base
+
+    try:
+        old_manifest = load(old_path)
+        new_manifest = load(new_path)
+        # diff reads no store for a base: a c4m naming one is refused.
+        _refuse_base(old_manifest, "diff")
+        _refuse_base(new_manifest, "diff")
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     result = diff(old_manifest, new_manifest)
 
     if result.is_empty:
@@ -105,7 +114,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         print(f"error: {directory}: not a directory", file=sys.stderr)
         return 1
 
-    report = verify_tree(manifest_path, directory)
+    try:
+        report = verify_tree(manifest_path, directory)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     if report.is_ok:
         print(f"OK: {len(report.ok)} files verified")

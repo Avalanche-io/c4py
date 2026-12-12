@@ -61,12 +61,15 @@ def verify_tree(
     Returns:
         VerifyReport with ok, missing, corrupt, and extra lists
     """
+    from .decoder import _refuse_base, load
+
     # Load manifest if given a path
     if isinstance(manifest_or_path, str | Path):
-        from .decoder import load
         manifest = load(str(manifest_or_path))
     else:
         manifest = manifest_or_path
+    # A c4m naming an external base describes a tree this can't see.
+    _refuse_base(manifest, "verify")
 
     directory = Path(directory).resolve()
 

@@ -55,6 +55,23 @@ def load(source: str | IO[str]) -> Manifest:
     return loads(source.read())
 
 
+def _refuse_base(m: Manifest, reader: str) -> None:
+    """Refuse a manifest that names an external base, naming the base.
+
+    A c4m whose first line is a bare C4 ID refines a base kept elsewhere;
+    its entries are a patch over that base, never the whole tree. A reader
+    that reads no store for the base (reconcile, verify, pool, diff) can't
+    know the tree it describes, so it refuses rather than take the patch for
+    the tree (the Go reference's rule: every reader without the base refuses,
+    naming it).
+    """
+    if m.base is not None:
+        raise ValueError(
+            f"unresolved external base {m.base}: {reader} reads no store for "
+            "it, so it can't use a c4m that refines a base"
+        )
+
+
 def loads(text: str) -> Manifest:
     """Parse c4m text into a Manifest.
 
@@ -86,6 +103,10 @@ class _Decoder:
         section: list[Entry] = []
         first_line = True
         patch_mode = False
+        # past_boundary: a bare ID after entries has been read. A second
+        # section over an external base resolves only onto the base, which
+        # the decoder doesn't have, so it is refused (see _refuse_base).
+        past_boundary = False
 
         lines = text.split("\n")
 
@@ -143,6 +164,7 @@ class _Decoder:
                     # The bare C4 ID is a block link (ID of previous block).
                     # Recorded as a boundary marker but not verified — O(1).
                     patch_mode = True
+                    past_boundary = True
 
                 first_line = False
                 continue
@@ -154,6 +176,11 @@ class _Decoder:
                 )
 
             # Parse as a normal entry
+            if past_boundary and m.base is not None:
+                raise ValueError(
+                    f"unresolved external base {m.base}: more than one section "
+                    "follows it, and they resolve only onto the base"
+                )
             entry = self._parse_entry_from_line(line)
             if entry is not None:
                 section.append(entry)
