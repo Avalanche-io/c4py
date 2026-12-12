@@ -252,3 +252,18 @@ def test_a_dry_run_lists_missing_content_without_raising(tmp_path):
     plan = reconcile(scan(after), work, store=FSStore(tmp_path / "empty-store"), dry_run=True)
     assert len(plan.missing) == 2
     assert _snapshot(work) == snap
+
+
+def test_reconcile_takes_an_unidentified_empty_folder_as_empty(tmp_path):
+    # A folder with no C4 ID and size 0 was observed empty (a metadata scan,
+    # as the Go reference's `c4 id -m m` writes one): complete, not refused.
+    root = _tree(tmp_path)
+    target = scan(root)
+    empty = next(e for e in target.entries if e.name == "empty/")
+    empty.c4id = None
+    empty.size = 0
+    work = tmp_path / "work"
+    shutil.copytree(root, work)
+    res = reconcile(target, work, store=FSStore(tmp_path / "store"))
+    assert not res.errors
+    assert _all_files(work) == _all_files(root)
