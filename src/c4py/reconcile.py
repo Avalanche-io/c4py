@@ -169,6 +169,10 @@ def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_conte
     - **a folded range:** one line standing for numbered frames, which c4py
       can't expand into files. Without the check the range line was written
       as one file holding the ID list's bytes;
+    - **a name given twice, as a file and as a folder** in one folder (a
+      chain can write both). One path can't be both; reconcile would have
+      to drop one of them, and the plan meant to create the file after the
+      folder's removal never removes a folder the description keeps;
     - **missing content** (when *missing_content*, i.e. not a dry run): a
       file to create or update whose content the store doesn't hold, each by
       C4 ID and path. Through 1.0.26 the plan recorded it, execution ran
@@ -201,6 +205,13 @@ def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_conte
             continue  # observed empty, no ID computed
         ident = str(entry.c4id) if entry.c4id is not None else "no C4 ID, size unknown"
         by_reference.append(f"  {path}: {ident}")
+    files = {p for p, e in manifest.flat_entries() if not e.is_dir()}
+    both = sorted(p for p, e in manifest.flat_entries() if e.is_dir() and p in files)
+    if both:
+        problems.append(
+            f"{len(both)} {'name is' if len(both) == 1 else 'names are'} given both as a file "
+            "and as a folder: " + ", ".join(both)
+        )
     if folded:
         problems.append(
             "this version of c4py can't write a folded range back to files; "
