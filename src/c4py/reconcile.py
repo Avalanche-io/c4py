@@ -119,21 +119,24 @@ _SHOWN = 5
 def _warn_skipped(paths: list[str], directory: Path) -> None:
     """Name the files left as they are because their C4 ID is null.
 
-    One UserWarning, in the form the Go reference's narration takes: the
-    count and the first few paths. A caller can see, filter or raise it
+    One UserWarning, worded as the Go reference's narration: the count, the
+    first five paths, and how many more. A caller can see, filter or raise it
     with the standard ``warnings`` module. Through 1.0.26 an existing such
     file counted as updated, a missing one was created empty, and none was
     named.
     """
     if not paths:
         return
-    noun = "file" if len(paths) == 1 else "files"
-    shown = ", ".join(paths[:_SHOWN]) + (", …" if len(paths) > _SHOWN else "")
-    warnings.warn(
-        f"skipped: {directory}: {len(paths)} {noun} with a null C4 ID, left as they are: {shown}",
-        UserWarning,
-        stacklevel=3,
-    )
+    if len(paths) == 1:
+        message = f"skipped: {directory}/: 1 entry with a null C4 ID, left as it is: {paths[0]}"
+    else:
+        more = len(paths) - _SHOWN
+        message = (
+            f"skipped: {directory}/: {len(paths)} entries with a null C4 ID, left as they are: "
+            + ", ".join(paths[:_SHOWN])
+            + (f", and {more} more" if more > 0 else "")
+        )
+    warnings.warn(message, UserWarning, stacklevel=3)
 
 
 # ------------------------------------------------------------------
