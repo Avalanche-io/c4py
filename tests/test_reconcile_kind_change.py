@@ -23,7 +23,10 @@ import os
 import shutil
 from pathlib import Path
 
-from c4py import scan
+import pytest
+
+from c4py import loads, scan
+from c4py.diff import patch_diff
 from c4py.encoder import dumps
 from c4py.reconcile import ReconcilePlan, reconcile
 from c4py.store import FSStore
@@ -155,3 +158,37 @@ def test_no_kind_change_keeps_the_released_order(tmp_path):
         ("rmdir", "old"),
     ]
     shutil.rmtree(tmp_path / "store")
+
+
+def _both_names(tmp_path: Path):
+    """A description naming x both as a file and as a folder, and its store.
+
+    The chain is t0 = {o, x as a file} followed by the patch from {o} to
+    {o, x/ = {y}}: byte for byte what `cat t0.c4m; c4 diff tb.c4m t1.c4m`
+    writes with the Go reference's CLI.
+    """
+    store = FSStore(tmp_path / "store")
+    t0 = scan(_tree(tmp_path / "t0", {"o": b"o\n", "x": b"a file named x\n"}), store=store)
+    tb = scan(_tree(tmp_path / "tb", {"o": b"o\n"}))
+    t1 = scan(_tree(tmp_path / "t1", {"o": b"o\n", "x/y": b"inside the folder x\n"}), store=store)
+    m = loads(dumps(t0) + patch_diff(tb, t1))
+    named = [(p, e.is_dir()) for p, e in m.flat_entries() if p == "x"]
+    assert named == [("x", False), ("x", True)]
+    return m, store
+
+
+@pytest.mark.parametrize(
+    "start",
+    [{"o": b"o\n", "x/y": b"inside the folder x\n"}, {"o": b"o\n", "x": b"a file named x\n"}],
+    ids=["onto-folder-x", "onto-file-x"],
+)
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+def test_a_name_given_both_as_a_file_and_as_a_folder_is_refused(tmp_path, start, dry_run):
+    m, store = _both_names(tmp_path)
+    dest = _tree(tmp_path / "dest", start)
+    before = dumps(scan(dest))
+    with pytest.raises(ValueError) as e:
+        reconcile(m, dest, store=store, dry_run=dry_run)
+    assert "nothing was written or removed" in str(e.value)
+    assert "1 name is given both as a file and as a folder: x" in str(e.value)
+    assert dumps(scan(dest)) == before
