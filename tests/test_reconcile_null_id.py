@@ -72,15 +72,23 @@ def _setup(tmp_path: Path, files: dict[str, bytes] = FILES):
     return manifest, work, store
 
 
+def _expected(work: Path, paths: list[str]) -> str:
+    """The warning, worded exactly as the Go reference's narration."""
+    if len(paths) == 1:
+        return f"skipped: {work}/: 1 entry with a null C4 ID, left as it is: {paths[0]}"
+    tail = f", and {len(paths) - 5} more" if len(paths) > 5 else ""
+    return (
+        f"skipped: {work}/: {len(paths)} entries with a null C4 ID, left as they are: "
+        + ", ".join(paths[:5])
+        + tail
+    )
+
+
 def _skipped_warning(record, work: Path, paths: list[str]) -> None:
     """Exactly one warning from reconcile, naming the count and the paths."""
     msgs = [str(w.message) for w in record if issubclass(w.category, UserWarning)]
     assert len(msgs) == 1, msgs
-    noun = "file" if len(paths) == 1 else "files"
-    shown = ", ".join(paths[:5]) + (", …" if len(paths) > 5 else "")
-    assert msgs[0] == (
-        f"skipped: {work}: {len(paths)} {noun} with a null C4 ID, left as they are: {shown}"
-    )
+    assert msgs[0] == _expected(work, paths)
 
 
 def test_the_folder_as_described_changes_nothing_and_counts_nothing(tmp_path):
@@ -152,13 +160,37 @@ def test_updated_counts_only_what_changed(tmp_path):
     _skipped_warning(record, work, sorted(set(FILES) - {"sub/x.txt"}))
 
 
-def test_the_warning_shows_the_first_five_paths(tmp_path):
+def test_the_warning_shows_the_first_five_paths_and_how_many_more(tmp_path):
     files = {f"f{i}.txt": b"%d\n" % i for i in range(7)}
     manifest, work, store = _setup(tmp_path, files)
     with pytest.warns(UserWarning) as record:
         result = reconcile(manifest, work, store=store)
     assert result.skipped == 7
-    _skipped_warning(record, work, sorted(files))
+    msgs = [str(w.message) for w in record if issubclass(w.category, UserWarning)]
+    assert msgs == [
+        f"skipped: {work}/: 7 entries with a null C4 ID, left as they are: "
+        "f0.txt, f1.txt, f2.txt, f3.txt, f4.txt, and 2 more"
+    ]
+
+
+def test_one_entry_is_named_in_the_singular(tmp_path):
+    manifest, work, store = _setup(tmp_path, {"only.txt": b"only\n"})
+    with pytest.warns(UserWarning) as record:
+        result = reconcile(manifest, work, store=store)
+    assert result.skipped == 1
+    msgs = [str(w.message) for w in record if issubclass(w.category, UserWarning)]
+    assert msgs == [f"skipped: {work}/: 1 entry with a null C4 ID, left as it is: only.txt"]
+
+
+def test_five_or_fewer_entries_have_no_tail(tmp_path):
+    manifest, work, store = _setup(tmp_path)
+    with pytest.warns(UserWarning) as record:
+        reconcile(manifest, work, store=store)
+    msgs = [str(w.message) for w in record if issubclass(w.category, UserWarning)]
+    assert msgs == [
+        f"skipped: {work}/: 4 entries with a null C4 ID, left as they are: "
+        "seq/f.0001.exr, seq/f.0002.exr, sub/x.txt, top.txt"
+    ]
 
 
 def test_no_null_ids_no_warning(tmp_path):
