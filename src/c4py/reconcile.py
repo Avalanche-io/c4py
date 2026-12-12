@@ -21,7 +21,7 @@ from pathlib import Path
 from .decoder import load
 from .entry import Entry, is_null_timestamp
 from .id import C4ID, identify_file
-from .manifest import Manifest
+from .manifest import _EMPTY_LISTING_ID, Manifest
 from .store import Store, open_store
 
 
@@ -82,13 +82,21 @@ def reconcile(
     """
     manifest = _resolve_manifest(manifest_or_path)
     directory = Path(directory)
-    _refuse_folded_ranges(manifest)
 
     if store is None:
         store = open_store()
 
-    # Build the plan.
+    # Build the plan. Planning reads the folder and the store and changes
+    # nothing.
     plan = _build_plan(manifest, directory, store)
+
+    # One rule, checked once, before the first change: reconcile removes a
+    # file only when the description, read in full, says the folder that
+    # holds it is complete. Anything it can't read in full stops the run.
+    # A dry run is held to the same rule for what the description says,
+    # and still returns plan.missing for content to fetch (see
+    # _refuse_incomplete).
+    _refuse_incomplete(manifest, plan, missing_content=not dry_run)
 
     if dry_run:
         return plan
@@ -108,23 +116,78 @@ def _resolve_manifest(manifest_or_path: Manifest | str | Path) -> Manifest:
     return load(str(manifest_or_path))
 
 
-def _refuse_folded_ranges(manifest: Manifest) -> None:
-    """Refuse a manifest holding a folded range, before anything is written.
+def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_content: bool) -> None:
+    """Raise ValueError, before anything is touched, if the description can't
+    be read in full: reconcile removes a file only when the description, read
+    in full, says the folder that holds it is complete.
 
-    A folded range is one line standing for numbered frames
-    (``frame.[0001-0100].exr``); writing it back means expanding it from its
-    ID list into one file per frame, and c4py has no expander. Without this
-    check the range line was written as a single file under the range's
-    name, holding the ID list's bytes, and reported as created. The refusal
-    covers the dry run too, whose plan would list that file.
+    It refuses, naming what it refused:
+
+    - **a base:** a c4m whose first line names an external base holds a patch
+      over a tree kept elsewhere, and c4py reads no store for it. Through
+      1.0.26 its entries were taken for the whole tree, and every file only
+      the base holds was removed;
+    - **a folder carried by reference:** a folder line with a C4 ID and no
+      children listed (its listing lives under that ID), or with no ID and an
+      unknown size (nobody listed it). Through 1.0.26 it read as empty, and
+      every file in it was removed. A folder written as empty (the empty
+      listing's ID, or no ID and size 0) is complete, and reconciles;
+    - **a folded range:** one line standing for numbered frames, which c4py
+      can't expand into files. Without the check the range line was written
+      as one file holding the ID list's bytes;
+    - **missing content** (when *missing_content*, i.e. not a dry run): a
+      file to create or update whose content the store doesn't hold, each by
+      C4 ID and path. Through 1.0.26 the plan recorded it, execution ran
+      every removal anyway, and the result said no error. A dry run returns
+      the plan with ``plan.missing`` so the caller can fetch what's absent.
+
+    Every problem found is named in one error.
     """
-    folded = [path for path, entry in manifest.flat_entries() if entry.is_sequence]
-    if folded:
-        raise ValueError(
-            "this version of c4py can't write a folded range back to files, "
-            "so nothing was written; use a description made without folding "
-            "(c4 id without -S). Folded ranges: " + ", ".join(folded)
+    problems: list[str] = []
+    if manifest.base is not None:
+        problems.append(
+            f"unresolved external base {manifest.base}: this c4m is a patch over "
+            "a base c4py reads from no store"
         )
+    entries = manifest.entries
+    folded: list[str] = []
+    by_reference: list[str] = []
+    for i, (path, entry) in enumerate(manifest.flat_entries()):
+        if entry.is_sequence:
+            folded.append(path)
+            continue
+        if not entry.is_dir():
+            continue
+        listed = i + 1 < len(entries) and entries[i + 1].depth > entry.depth
+        if listed:
+            continue
+        if entry.c4id is not None and str(entry.c4id) == _EMPTY_LISTING_ID:
+            continue  # written as empty
+        if entry.c4id is None and entry.size == 0:
+            continue  # observed empty, no ID computed
+        ident = str(entry.c4id) if entry.c4id is not None else "no C4 ID, size unknown"
+        by_reference.append(f"  {path}: {ident}")
+    if folded:
+        problems.append(
+            "this version of c4py can't write a folded range back to files; "
+            "use a description made without folding (c4 id without -S). "
+            "Folded ranges: " + ", ".join(folded)
+        )
+    if by_reference:
+        problems.append(
+            f"{len(by_reference)} folders with no children listed, whose contents "
+            "c4py can't read:\n" + "\n".join(by_reference)
+        )
+    if missing_content and plan.missing:
+        missing = set(plan.missing)
+        lines = [
+            f"  {rel}: {entry.c4id}"
+            for rel, entry in manifest.flat_entries()
+            if not entry.is_dir() and entry.c4id in missing
+        ]
+        problems.append(f"missing content for {len(lines)} entries:\n" + "\n".join(lines))
+    if problems:
+        raise ValueError("nothing was written or removed: " + "\n".join(problems))
 
 
 def _build_plan(manifest: Manifest, directory: Path, store: Store) -> ReconcilePlan:
@@ -161,8 +224,16 @@ def _build_plan(manifest: Manifest, directory: Path, store: Store) -> ReconcileP
         if d not in existing_dirs:
             plan.operations.append(ReconcileOp(type="mkdir", path=d))
 
-    # 2. Files to create or update.
+    # 2. Files to create or update. A file already holding its content needs
+    # nothing from the store, so it is checked first: missing lists only
+    # content a create or update would have to read. Through 1.0.26 a file
+    # already in place counted as missing whenever the store lacked it.
     for rel_path, c4id in desired_files.items():
+        if rel_path in existing_files and c4id is not None:
+            full = directory / rel_path
+            if full.is_file() and identify_file(str(full)) == c4id:
+                continue  # already up to date
+
         if c4id is not None and not store.has(c4id):
             plan.missing.append(c4id)
             continue
@@ -170,12 +241,6 @@ def _build_plan(manifest: Manifest, directory: Path, store: Store) -> ReconcileP
         if rel_path not in existing_files:
             plan.operations.append(ReconcileOp(type="create", path=rel_path))
         else:
-            # Check whether existing content already matches.
-            full = directory / rel_path
-            if c4id is not None and full.is_file():
-                existing_id = identify_file(str(full))
-                if existing_id == c4id:
-                    continue  # already up to date
             plan.operations.append(ReconcileOp(type="update", path=rel_path))
 
     # 3. Extra files to remove (present on disk but absent from manifest).
