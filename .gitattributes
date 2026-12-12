@@ -9,3 +9,4 @@ tests/vectors/blind-upgrade/* -text
 tests/vectors/changeset-vector/* -text
 tests/vectors/epoch-second-vector/* -text
 tests/vectors/folded-range-refusal/** -text
+tests/vectors/chain-base-vector/* -text
