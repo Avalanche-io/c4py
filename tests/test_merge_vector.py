@@ -49,7 +49,8 @@ def conflict_lines(conflicts) -> str:
 def test_has_every_case():
     assert CASES == [
         "content", "flat-add", "folder-both-add", "kind-deep",
-        "kind-dir-file", "kind-file-dir", "nested", "null-id", "null-id-swapped",
+        "kind-dir-file", "kind-file-dir", "nested",
+        "null-id", "null-id-hardlink", "null-id-swapped",
     ]
 
 
