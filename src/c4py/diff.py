@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 
 from .entry import Entry
 from .id import C4ID
-from .manifest import Manifest, range_data_for, _derive_dirs
+from .manifest import Manifest, _derive_dirs, range_data_for
 
 
 @dataclass

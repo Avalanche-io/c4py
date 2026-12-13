@@ -40,18 +40,25 @@ def pinned_clock(monkeypatch):
 def conflict_lines(conflicts) -> str:
     def name(e):
         return e.name if e is not None else "-"
-    lines = sorted(f"{c.path} local={name(c.local_entry)} remote={name(c.remote_entry)}" for c in conflicts)
+    lines = sorted(
+        f"{c.path} local={name(c.local_entry)} remote={name(c.remote_entry)}" for c in conflicts
+    )
     return "".join(line + "\n" for line in lines)
 
 
 def test_has_every_case():
-    assert CASES == ["content", "flat-add", "folder-both-add", "kind-deep", "kind-dir-file", "kind-file-dir", "nested"]
+    assert CASES == [
+        "content", "flat-add", "folder-both-add", "kind-deep",
+        "kind-dir-file", "kind-file-dir", "nested",
+    ]
 
 
 @pytest.mark.parametrize("case", CASES)
 def test_merge_vector(case):
     d = VECTOR / case
-    merged, conflicts = merge(None, loads((d / "local.c4m").read_text()), loads((d / "remote.c4m").read_text()))
+    local = loads((d / "local.c4m").read_text())
+    remote = loads((d / "remote.c4m").read_text())
+    merged, conflicts = merge(None, local, remote)
     assert conflict_lines(conflicts) == (d / "conflicts.txt").read_text()
     assert dumps(merged) == (d / "merged.c4m").read_text()
 
@@ -68,11 +75,15 @@ def test_two_null_id_files_with_different_lines_are_a_conflict():
     same change only when their lines are identical: a null is "not known",
     never "the same". Both sides change a null-ID file's size here: a
     conflict, both versions kept."""
-    merged, conflicts = merge(_side(10, 1_700_000_000), _side(20, 1_700_000_100), _side(30, 1_700_000_200))
+    merged, conflicts = merge(
+        _side(10, 1_700_000_000), _side(20, 1_700_000_100), _side(30, 1_700_000_200)
+    )
     assert [c.path for c in conflicts] == ["a.txt"]
     assert {e.name: e.size for e in merged.entries} == {"a.txt": 30, "a.txt.conflict": 20}
 
-    same, conflicts = merge(_side(10, 1_700_000_000), _side(20, 1_700_000_100), _side(20, 1_700_000_100))
+    same, conflicts = merge(
+        _side(10, 1_700_000_000), _side(20, 1_700_000_100), _side(20, 1_700_000_100)
+    )
     assert conflicts == []
     assert [e.size for e in same.entries] == [20]
 
@@ -84,7 +95,9 @@ def test_a_folder_carried_by_reference_keeps_its_line():
     listing = identify_bytes(b"a listing")
     local = Manifest()
     when = datetime.fromtimestamp(1_700_000_000, timezone.utc)
-    local.entries.append(Entry(name="ref/", mode=0o40755, size=300, timestamp=when, c4id=listing))
+    local.entries.append(
+        Entry(name="ref/", mode=0o40755, size=300, timestamp=when, c4id=listing)
+    )
     local.entries.append(Entry(name="l.txt", mode=0o644, size=0, timestamp=when))
     remote = Manifest()
     remote.entries.append(Entry(name="r.txt", mode=0o644, size=0,
