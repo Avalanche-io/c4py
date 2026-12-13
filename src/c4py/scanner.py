@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .entry import NULL_TIMESTAMP, Entry, normalize_mode
+from .entry import Entry, normalize_mode
 from .id import C4ID, identify_bytes
 from .manifest import Manifest
 
@@ -488,8 +488,11 @@ def _resolve_directories(
 
 
 def _propagate_metadata(entry: Entry, children: list[Entry]) -> None:
-    """Compute a directory's size and timestamp from its direct children,
-    which must already be resolved (including subdirectory C4 IDs)."""
+    """Compute a directory's size from its direct children, which must
+    already be resolved (including subdirectory C4 IDs). Its timestamp is
+    its own, as observed, and a null one stays null: it is never taken from
+    its children (c4 core #226). Through 1.0.26 a null directory timestamp
+    was filled with the newest child's."""
     if not children:
         # Empty directory: size is known to be 0, not unknown.
         if entry.size < 0:
@@ -511,17 +514,6 @@ def _propagate_metadata(entry: Entry, children: list[Entry]) -> None:
                 total += len(child.canonical().encode("utf-8")) + 1  # +1 for '\n'
         entry.size = -1 if null_found else total
 
-    # Propagate timestamp if null
-    if entry.has_null_timestamp():
-        most_recent = NULL_TIMESTAMP
-        null_found = False
-        for child in children:
-            if child.has_null_timestamp():
-                null_found = True
-                break
-            if child.timestamp > most_recent:
-                most_recent = child.timestamp
-        entry.timestamp = NULL_TIMESTAMP if null_found else most_recent
 
 
 def _get_children(entries: list[Entry], dir_idx: int) -> list[Entry]:

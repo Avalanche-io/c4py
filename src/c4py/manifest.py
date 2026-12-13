@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 
-from .entry import NULL_SIZE, NULL_TIMESTAMP, Entry, _human_size, is_path_name, is_null_timestamp
+from .entry import NULL_SIZE, Entry, _human_size, is_path_name
 from .id import C4ID
 
 # The C4 ID of an empty listing: the ID of zero bytes (SPECIFICATION.md,
@@ -312,7 +312,7 @@ class Manifest:
         # Make a copy to avoid modifying the original
         canonical = self.copy()
 
-        # Canonicalize: propagate metadata from children to parents
+        # Canonicalize: derive null directory sizes from children
         _propagate_metadata(canonical.entries)
 
         # Sort into canonical order
@@ -422,30 +422,20 @@ def range_data_for(
 
 
 def _propagate_metadata(entries: list[Entry]) -> None:
-    """Propagate metadata from children to parents.
+    """Resolve each null directory size from the directory's children.
 
-    Resolves null values in directory entries by computing from children.
-    Processes deepest directories first (reverse order).
+    Processes deepest directories first (reverse order). A directory's
+    timestamp is never touched: it is the directory's own modification
+    time, never derived from its contents, so a null one stays null (the
+    maintainer, 2026-11-24; c4 core #226). Through 1.0.26 a null directory
+    timestamp was filled with the newest time among its children.
     """
     for i in range(len(entries) - 1, -1, -1):
         entry = entries[i]
-        if not entry.is_dir():
+        if not entry.is_dir() or entry.size >= 0:
             continue
-        has_null = (
-            (entry.mode == 0 and not entry.is_dir() and not entry.is_symlink())
-            or is_null_timestamp(entry.timestamp)
-            or entry.size < 0
-        )
-        if not has_null:
-            continue
-
         children = _get_directory_children(entries, entry, i)
-
-        if entry.size < 0:
-            entry.size = _calculate_directory_size(entry, children)
-
-        if is_null_timestamp(entry.timestamp):
-            entry.timestamp = _get_most_recent_modtime(children)
+        entry.size = _calculate_directory_size(entry, children)
 
 
 def _get_directory_children(entries: list[Entry], dir_entry: Entry, dir_idx: int) -> list[Entry]:
@@ -504,14 +494,3 @@ def _c4m_content_size(children: list[Entry]) -> int:
     for e in children:
         n += len(e.canonical().encode("utf-8")) + 1  # +1 for '\n'
     return n
-
-
-def _get_most_recent_modtime(children: list[Entry]) -> datetime:
-    """Find most recent modification time. Nil-infectious."""
-    most_recent: datetime | None = None
-    for e in children:
-        if is_null_timestamp(e.timestamp):
-            return NULL_TIMESTAMP
-        if most_recent is None or e.timestamp > most_recent:
-            most_recent = e.timestamp
-    return most_recent if most_recent is not None else NULL_TIMESTAMP
