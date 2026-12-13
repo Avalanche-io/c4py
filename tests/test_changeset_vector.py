@@ -1,10 +1,17 @@
 """A changeset, as ``c4 diff`` writes it, and the chain ``c4 diff >>`` makes.
 
 The shared changeset vector (c4 core ``c4m/testdata/changeset-vector/``,
-c4 #175), vendored byte for byte from c4 commit 0b410a2. Its MUST rule:
-every patch writer, given ``base.c4m`` and ``v2.c4m``, writes
-``changeset.c4m`` byte for byte, and every chain reader resolves
-``chain.c4m`` to ``v2.c4m``.
+c4 #175), vendored byte for byte from c4 release/1.0.27 04a6517. Its MUST
+rules: every patch writer, given ``base.c4m`` and ``v2.c4m``, writes
+``changeset.c4m`` byte for byte, and given ``v2.c4m`` and ``v3.c4m``,
+writes ``changeset-v3.c4m``; every chain reader resolves ``chain.c4m`` to
+``v2.c4m`` and ``chain-v3.c4m`` to ``v3.c4m``.
+
+The v3 case removes a directory (``sub/deep/``) and the file in it. A
+removed directory is its own line alone: a directory restated with children
+under it is deepened, never removed. Through 1.0.26 ``patch_diff`` restated
+the removed directory's file too, so its patch removed the file and kept the
+directory, empty.
 
 A patch section is canonical c4m text: "files before directories, then
 natural sort within each group" (SPECIFICATION.md). Through 2026-11-16
@@ -77,3 +84,27 @@ def test_patch_diff_appended_to_base_resolves_to_v2() -> None:
 def test_apply_changeset_patch_to_base_is_v2() -> None:
     patch = loads(_text("changeset.c4m").split("\n", 1)[1])
     assert dumps(apply_patch(load(str(VECTOR / "base.c4m")), patch)) == _text("v2.c4m")
+
+
+def test_patch_diff_writes_changeset_v3_byte_for_byte() -> None:
+    """A removed directory is restated alone, with nothing under it."""
+    got = patch_diff(load(str(VECTOR / "v2.c4m")), load(str(VECTOR / "v3.c4m")))
+    assert got == _text("changeset-v3.c4m")
+
+
+def test_chain_v3_resolves_to_v3() -> None:
+    assert dumps(load(str(VECTOR / "chain-v3.c4m"))) == _text("v3.c4m")
+
+
+def test_apply_changeset_v3_patch_to_v2_is_v3() -> None:
+    patch = loads(_text("changeset-v3.c4m").split("\n", 1)[1])
+    assert dumps(apply_patch(load(str(VECTOR / "v2.c4m")), patch)) == _text("v3.c4m")
+
+
+def test_patch_diff_v3_appended_to_v2_removes_the_directory() -> None:
+    """c4py's own patch, appended to v2, resolves to v3: the removed
+    directory is gone, not left behind empty."""
+    v2, v3 = load(str(VECTOR / "v2.c4m")), load(str(VECTOR / "v3.c4m"))
+    resolved = loads(_text("v2.c4m") + patch_diff(v2, v3))
+    assert "sub/deep/" not in [p for p, _ in resolved.flat_entries()]
+    assert dumps(resolved) == _text("v3.c4m")
