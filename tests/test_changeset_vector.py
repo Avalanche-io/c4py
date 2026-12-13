@@ -108,3 +108,28 @@ def test_patch_diff_v3_appended_to_v2_removes_the_directory() -> None:
     resolved = loads(_text("v2.c4m") + patch_diff(v2, v3))
     assert "sub/deep/" not in [p for p, _ in resolved.flat_entries()]
     assert dumps(resolved) == _text("v3.c4m")
+
+
+def test_a_removed_directory_hides_only_its_own_children(tmp_path) -> None:
+    """Removing ``deep/`` folds only its own children into its line: a file
+    removed from a sibling whose name starts the same (``deep2/x.txt``) is
+    still written as its own removal."""
+    import os
+
+    import c4py
+
+    def tree(root, files):
+        for rel, body in files.items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body)
+            os.utime(p, (1_700_000_000, 1_700_000_000))
+        for d in sorted({p for p in root.rglob("*") if p.is_dir()}, key=lambda p: -len(str(p))):
+            os.utime(d, (1_700_000_000, 1_700_000_000))
+        os.utime(root, (1_700_000_000, 1_700_000_000))
+        return c4py.scan(str(root))
+
+    old = tree(tmp_path / "old", {"deep/leaf.txt": "leaf\n", "deep2/x.txt": "x\n", "deep2/y.txt": "y\n"})
+    new = tree(tmp_path / "new", {"deep2/y.txt": "y\n"})
+    resolved = loads(dumps(old) + patch_diff(old, new))
+    assert dumps(resolved) == dumps(new)
