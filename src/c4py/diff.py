@@ -210,6 +210,7 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
 
     patch_entries: list[Entry] = []
     removals: set[int] = set()  # id() of the removal lines emitted
+    removed_dirs: list[str] = []  # removed directories, whose line alone removes them
 
     # Gather all unique paths
     all_paths = sorted(set(list(old_map.keys()) + list(new_map.keys())))
@@ -222,9 +223,20 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
             # Addition — emit new entry
             patch_entries.append(new_entry)
         elif old_entry is not None and new_entry is None:
-            # Removal — re-emit old entry (exact duplicate = removal)
+            # Removal — re-emit old entry (exact duplicate = removal). A
+            # removed directory's line alone removes it and everything under
+            # it, so nothing under it is restated: a directory restated with
+            # children under it is deepened, never removed (erratum
+            # 2026-07-31), and the patch would keep it. Through 1.0.26 its
+            # children were restated too, so the directory survived, empty.
+            # Paths sort before their descendants, so a removed parent is
+            # always seen first.
+            if any(path.startswith(d) for d in removed_dirs):
+                continue
             patch_entries.append(old_entry)
             removals.add(id(old_entry))
+            if path.endswith("/"):
+                removed_dirs.append(path)
         elif old_entry is not None and new_entry is not None:
             if _entries_identical(old_entry, new_entry):
                 # Identical — skip (no change)
