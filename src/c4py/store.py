@@ -361,6 +361,17 @@ def open_store(path: str | Path | None = None) -> FSStore:
     # Check environment
     env_store = os.environ.get("C4_STORE")
     if env_store:
+        # The c4 CLI reads a comma-separated C4_STORE as several stores, and
+        # c4py opens one. Taking the whole value as one path made a folder
+        # named after it and wrote content there, a store no other tool
+        # reads (through 1.0.26). An explicit path and a config file's
+        # store line stay literal, as the c4 CLI reads a config line.
+        if "," in env_store:
+            raise ValueError(
+                f"C4_STORE holds a comma ({env_store!r}): the c4 CLI reads it as "
+                "a list of stores, and c4py opens one store. Set C4_STORE to one "
+                "path, or call open_store(path)."
+            )
         if env_store.startswith("s3://"):
             raise NotImplementedError("S3 store not yet implemented in c4py")
         return FSStore(Path(os.path.expanduser(env_store)))

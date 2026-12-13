@@ -109,7 +109,7 @@ for entry in manifest:
 
 ### Content Store
 
-c4py reads and writes the same content store as the `c4` CLI and `c4sh` when `C4_STORE` or the `store` line in `~/.c4/config` names one local path: content stored by any of them is available to the others. c4py doesn't read the comma-separated list of stores that `c4` accepts.
+c4py reads and writes the same content store as the `c4` CLI and `c4sh` when `C4_STORE` or the `store` line in `~/.c4/config` names one local path: content stored by any of them is available to the others. c4py doesn't read the comma-separated list of stores that `c4` accepts: a comma in `C4_STORE` is refused with a message, and an explicit `open_store(path)` or a config `store` line is taken as one literal path.
 
 ```python
 # Open a store (auto-discovers from C4_STORE env or ~/.c4/config)

@@ -35,7 +35,7 @@ c4py maps to the c4 CLI (11 commands: id, cat, diff, patch, merge, paths, inters
 | `diff()` | — | High-level comparison (added/removed/modified) |
 
 Key interop points:
-- **Shared content store:** TreeStore adaptive trie, the same layout as Go's. Config: `C4_STORE` (one local path) or `~/.c4/config`'s `store` line; c4py doesn't read `c4`'s comma-separated list of stores.
+- **Shared content store:** TreeStore adaptive trie, the same layout as Go's. Config: `C4_STORE` (one local path) or `~/.c4/config`'s `store` line; c4py doesn't read `c4`'s comma-separated list of stores; a comma in `C4_STORE` is refused (an explicit path and a config line stay literal).
 - **`scan(store=...)` is like `c4 id -s`:** single-pass identify + store, of file content only; directory listings are not stored.
 - **Canonical output matches `c4 id`:** `c4py.dumps(manifest)` produces byte-identical output for the same entries. `scan()` skips names starting with `.`, which `c4 id` keeps.
 - **Reconciliation:** c4py includes a reconcile module (`reconcile.py`) and workspace module (`workspace.py`) for applying manifest state to directories, after the Go `reconcile` package. Unlike it, `reconcile` doesn't create symbolic links: it writes a link as a regular file, or leaves it out.
