@@ -86,8 +86,6 @@ class Manifest:
         """
         from copy import deepcopy
 
-        from .scanner import _compute_dir_id
-
         keep: Callable[[str, Entry], bool]
         if isinstance(pattern_or_func, str):
             pattern = pattern_or_func
@@ -116,17 +114,7 @@ class Manifest:
                     stated[len(kept)] = entry
                 kept.append(deepcopy(entry))
         result = Manifest(entries=kept)
-        # Deepest first, so each listing is read with its children's final
-        # lines; a folder's time doesn't enter its own C4 ID, only its
-        # parent's, so it is set once its C4 ID is known.
-        for i in sorted(stated, key=lambda j: -kept[j].depth):
-            folder = kept[i]
-            children = _get_directory_children(kept, folder, i)
-            _compute_dir_id(kept, i, children)
-            folder.size = NULL_SIZE
-            folder.size = _calculate_directory_size(folder, children)
-            if folder.c4id != stated[i].c4id:
-                folder.timestamp = now
+        _derive_dirs(kept, [(i, stated[i].c4id) for i in stated], now)
         # The ID lists of the ranges kept, as Go's FilterByPath keeps them;
         # through 2026-11-13 the filtered manifest carried none.
         result._range_data = range_data_for(kept, self._range_data)
@@ -386,6 +374,31 @@ class Manifest:
 # changes. Tests set it.
 def _filter_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _derive_dirs(entries: list[Entry], dirs: list[tuple[int, object]], now: datetime) -> None:
+    """Give each folder in dirs (an index into entries, with the C4 ID its
+    line stated) the size and C4 ID derived from what entries hold under it:
+    its C4 ID is that of its one-level listing, its size derived from its
+    children. A folder whose derived C4 ID equals its stated one is unchanged
+    and keeps its stated time, a null one included; any other takes now. No
+    time is derived from contents. It is the one derivation filter and merge
+    share, as the Go reference's deriveDirs.
+    """
+    from .scanner import _compute_dir_id
+
+    stated = dict(dirs)
+    # Deepest first, so each listing is read with its children's final
+    # lines; a folder's time doesn't enter its own C4 ID, only its
+    # parent's, so it is set once its C4 ID is known.
+    for i in sorted(stated, key=lambda j: -entries[j].depth):
+        folder = entries[i]
+        children = _get_directory_children(entries, folder, i)
+        _compute_dir_id(entries, i, children)
+        folder.size = NULL_SIZE
+        folder.size = _calculate_directory_size(folder, children)
+        if folder.c4id != stated[i]:
+            folder.timestamp = now
 
 
 def range_data_for(

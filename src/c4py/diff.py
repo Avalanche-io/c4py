@@ -29,11 +29,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 from .entry import Entry
 from .id import C4ID
-from .manifest import Manifest, range_data_for
+from .manifest import Manifest, range_data_for, _derive_dirs
 
 
 @dataclass
@@ -524,7 +524,49 @@ def _merge_equal(a: Entry, b: Entry) -> bool:
         return a.flow_direction == b.flow_direction and a.flow_target == b.flow_target
     if a.is_symlink() or b.is_symlink():
         return a.is_symlink() == b.is_symlink() and a.target == b.target
+    # A file whose C4 ID is null names no content, so two such files are the
+    # same change only when their lines are identical: a null is "not
+    # known", never "the same". The Go reference compares C4 IDs alone.
+    if a.c4id is None or b.c4id is None or a.c4id.is_nil() or b.c4id.is_nil():
+        return a.canonical() == b.canonical()
     return a.c4id == b.c4id
+
+
+# The clock merge reads, once per call, for the time of the folders it
+# changes. Tests set it.
+def _merge_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _report_kind_clashes(
+    merged: dict[str, Entry],
+    conflicts: list[Conflict],
+    local_map: dict[str, Entry],
+    remote_map: dict[str, Entry],
+) -> None:
+    """Report each name the merge holds both as a file (p) and as a folder
+    (p/), one from each side, as a conflict on p, both entries kept as they
+    are. Where p already has a conflict it is completed rather than a second
+    one recorded. As the Go reference's reportKindClashes."""
+    for p in sorted(q for q in merged if not q.endswith("/") and q + "/" in merged):
+        d = p + "/"
+        lf, ld, rf, rd = p in local_map, d in local_map, p in remote_map, d in remote_map
+        if lf and not ld and rd and not rf:
+            loc, rem = local_map[p], remote_map[d]
+        elif ld and not lf and rf and not rd:
+            loc, rem = local_map[d], remote_map[p]
+        else:
+            continue
+        for c in conflicts:
+            if c.path in (p, d):
+                c.path = p
+                if c.local_entry is None:
+                    c.local_entry = loc
+                if c.remote_entry is None:
+                    c.remote_entry = rem
+                break
+        else:
+            conflicts.append(Conflict(path=p, local_entry=loc, remote_entry=rem))
 
 
 def _conflict_name(path: str) -> str:
@@ -633,7 +675,15 @@ def merge(
 
     If base is None, uses an empty manifest as the base (first sync).
     Conflicts are resolved with last-write-wins (LWW): the newer entry
-    keeps the original name, the older gets a .conflict suffix.
+    keeps the original name, the older gets a .conflict suffix. A file on
+    one side and a folder of the same name on the other is a conflict on
+    that name, both entries kept as they are: the result then names both,
+    which no folder can hold, so resolve every conflict before using it. A
+    file whose C4 ID is null is the same change as another only when their
+    lines are identical. Every folder the merge changes has the size and C4
+    ID derived from what the result holds and the time of the merge; a
+    folder it doesn't change, and one carried by reference, keep their
+    lines.
 
     Equivalent to: c4 merge path1 path2
 
@@ -714,10 +764,26 @@ def merge(
         elif b is not None and loc is None and r is None:
             pass  # agreement: both deleted
 
+    # A file and a folder of one name, one from each side, are a conflict
+    # too. Their paths differ by the folder's trailing slash, so the
+    # per-path cases above never compare them; through 1.0.26 nothing was
+    # reported and the result named both, which no folder can hold.
+    _report_kind_clashes(merged, conflicts, local_map, remote_map)
+
     # Ensure parent directories exist
     _ensure_dirs(merged)
 
     result = _rebuild_manifest(merged)
+    # Every folder the merge changes has the size and C4 ID derived from
+    # what the result holds and the time of the merge; one it doesn't
+    # change, and one carried by reference (no children listed), keep their
+    # lines. Through 1.0.26 a merged folder kept one input's line.
+    entries = result.entries
+    dirs = [
+        (i, e.c4id) for i, e in enumerate(entries)
+        if e.is_dir() and i + 1 < len(entries) and entries[i + 1].depth > e.depth
+    ]
+    _derive_dirs(entries, dirs, _merge_now().astimezone(timezone.utc).replace(microsecond=0))
     # The ID lists of the ranges the result holds, from whichever input
     # carried them, as Go's Merge keeps them (c4 #159). _rebuild_manifest
     # works from entries only; through 2026-11-13 the lists were dropped.
