@@ -1,11 +1,12 @@
 # c4 Go reference release v1.0.13 — port report for c4-python
 
 > **Status:** a record of the v1.0.13 port, not a guide to current behaviour.
-> The timestamp rules below no longer hold: a directory's timestamp is the
-> directory's own modification time (c4 core's `c4m/SPECIFICATION.md`,
-> "Directory Timestamps"), never derived from its contents, so a null child
-> timestamp does not make it null and a null directory timestamp is never
-> filled from its children's; it stays null (c4 core #226).
+> **Superseded since 1.0.27 for folder times (noted 2026-12-12):** a
+> directory's timestamp is the directory's own modification time (c4 core's
+> `c4m/SPECIFICATION.md`, "Directory Timestamps"), never derived from its
+> contents. A null child timestamp does not make it null, and a null folder
+> time is never filled from its contents; it stays null (c4 core #226). The
+> timestamp rules below no longer hold.
 
 The Go reference implementation (github.com/Avalanche-io/c4) cut v1.0.13 with
 seven changes. Some are algorithmic bugs that almost certainly exist in

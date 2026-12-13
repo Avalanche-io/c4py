@@ -8,7 +8,7 @@ lead and is reversible.
 
 No line is composed by hand. Every file was written by the Go `c4m`
 library at c4 release/1.0.27 (3ecd6ea). At c4 b17c393 the output is
-byte-identical. Every frame size is known, so no 1.1 size rule is
+byte-identical. Every frame size is known, so no size rule that is not on this line is
 involved.
 
 | File            | Made by                                                                                              |

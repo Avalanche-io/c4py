@@ -3,9 +3,9 @@
 Ruled 2026-11-13: "One cannot use size as an expectation if there are nulls
 present, so we must say nothing." Landed in c4 core PR #155 (decided
 2026-11-13 by the release lead; reversible). A range's size is the sum of
-its frames' sizes, and null if any frame's size is null (``-``; on 1.1 also
-a ``0`` beside a C4 ID other than the empty content's, a rule held off this
-1.0.x line). Ruled 2026-11-16 by the maintainer: "I think sequence fixes
+its frames' sizes, and null if any frame's size is null (``-``; reading a
+``0`` beside a C4 ID other than the empty content's as null too is not on
+this line). Ruled 2026-11-16 by the maintainer: "I think sequence fixes
 should go into .27."
 
 c4py does not fold sequences (it has no sequence detector), so this tests
@@ -65,8 +65,8 @@ def test_reencode_folded_byte_for_byte():
 
 def test_frames_zero_spelled_is_a_known_zero_on_1_0_x():
     # The shot.1003.exr frame's size is "-" in one file and "0" beside its
-    # (non-empty) C4 ID in the other. On 1.1 both are null (c4 #68), so one
-    # description. That zero-versus-null rule is held off the 1.0.x line, as
+    # (non-empty) C4 ID in the other. A rule that is not on this line (c4 #68)
+    # reads both as null, making one description. That rule is held off, as
     # in c4 core's 1.0.27 back-port of #155 (c4 #164): here the "0" is a
     # known zero, so the two files are different descriptions. The vector
     # files stay master's bytes; only this expectation is the line's own.
