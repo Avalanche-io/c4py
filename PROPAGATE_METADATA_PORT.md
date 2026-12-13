@@ -7,7 +7,7 @@
 > timestamp does not make it null and a null directory timestamp is never
 > filled from its children's; it stays null (c4 core #226).
 
-The Go reference implementation at `~/ws/active/c4/oss/c4` cut v1.0.13 with
+The Go reference implementation (github.com/Avalanche-io/c4) cut v1.0.13 with
 seven changes. Some are algorithmic bugs that almost certainly exist in
 Python too; others are API additions you may or may not want to mirror.
 This file is for the c4-python agent's next-run review.
@@ -26,8 +26,8 @@ On a 5.14M-entry tree this produced a 16-20 minute hang. In Python the
 constant factor is worse, so the breakdown point arrives sooner.
 
 The fix: single-pass depth-stack accumulator. See
-`~/ws/active/c4/oss/c4/c4m/manifest.go` `PropagateMetadata` and
-`~/ws/active/c4/oss/c4/design/scan-memory-and-throughput.md` for the full
+`c4/c4m/manifest.go` `PropagateMetadata` and
+`c4/design/scan-memory-and-throughput.md` for the full
 investigation, the algorithm, the empty-directory edge case (an empty
 dir resolves to Size = 0 with a still-null Timestamp — needs an explicit
 "had children" flag to distinguish "no children seen" from "all children
@@ -116,20 +116,20 @@ checks `ctx.Done()`.
 
 ## Reference material in the Go repo
 
-- `~/ws/active/c4/oss/c4/CHANGELOG.md` — full v1.0.13 entry
-- `~/ws/active/c4/oss/c4/design/scan-memory-and-throughput.md` — design
+- `c4/CHANGELOG.md` — full v1.0.13 entry
+- `c4/design/scan-memory-and-throughput.md` — design
   doc for the propagation fix, including pre/post benchmarks and the
   verification protocol (byte-for-byte canonical comparison on real
   trees before and after the change)
-- `~/ws/active/c4/oss/c4/c4m/SPECIFICATION.md` — unchanged. The spec
+- `c4/c4m/SPECIFICATION.md` — unchanged. The spec
   always required nil-infectious propagation; the fix brought one
   implementation in line with the spec.
-- `~/ws/active/c4/oss/c4/c4m/manifest.go` — `PropagateMetadata`,
+- `c4/c4m/manifest.go` — `PropagateMetadata`,
   `WriteCanonical`, `sortSiblingsHierarchically`
-- `~/ws/active/c4/oss/c4/scan/generator.go` — `WithProgress`,
+- `c4/scan/generator.go` — `WithProgress`,
   `WithMaxConcurrency`, `WithContext`, `WithEntryStream`,
   `GenerateFromPath`
-- `~/ws/active/c4/oss/c4/ARCHITECTURAL_CATALOG.md` — updated API
+- `c4/ARCHITECTURAL_CATALOG.md` — updated API
   inventory
 
 Delete this file (or convert to `PORT_STATUS.md`) once you've audited
