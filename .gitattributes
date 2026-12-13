@@ -11,3 +11,4 @@ tests/vectors/epoch-second-vector/* -text
 tests/vectors/folded-range-refusal/** -text
 tests/vectors/chain-base-vector/* -text
 tests/vectors/folder-time-vector/* -text
+tests/vectors/merge-vector/** -text
