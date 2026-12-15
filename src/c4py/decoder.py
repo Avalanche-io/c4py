@@ -161,8 +161,13 @@ class _Decoder:
                         m = _apply_patch(m, patch)
                     section = []
 
-                    # The bare C4 ID is a block link (ID of previous block).
-                    # Recorded as a boundary marker but not verified — O(1).
+                    # The bare C4 ID is a checkpoint: it names the state
+                    # every line above it makes, and the section after it is
+                    # a patch over that state. Over an external base that
+                    # state can't be known here (a second section over one
+                    # is refused below), as in the Go reference's decoder.
+                    if m.base is None:
+                        _checkpoint(m, c4id, self.line_num)
                     patch_mode = True
                     past_boundary = True
 
@@ -750,6 +755,22 @@ def _attach_zone(naive: datetime, zone: str) -> datetime:
     raise ValueError(
         f"unknown time zone abbreviation {zone!r}: write UTC or a numeric offset"
     )
+
+
+def _checkpoint(m: Manifest, named: C4ID, line_num: int) -> None:
+    """Refuse a checkpoint that names a state other than *m*, the state the
+    sections before it make (SPECIFICATION.md, "Patch Format").
+
+    Through 1.0.27 the ID was read and never compared, so a patch made for
+    one state and put after another was applied to it, silently. The message
+    is the Go reference's ErrPatchIDMismatch, naming both C4 IDs.
+    """
+    made = m.compute_c4id()
+    if made != named:
+        raise ValueError(
+            f"line {line_num}: c4m: patch ID does not match prior content: "
+            f"it names {named}; the sections before it make {made}"
+        )
 
 
 def _apply_patch(base: Manifest, patch: Manifest) -> Manifest:

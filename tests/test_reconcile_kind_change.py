@@ -25,8 +25,8 @@ from pathlib import Path
 
 import pytest
 
-from c4py import loads, scan
-from c4py.diff import patch_diff
+from c4py import scan
+from c4py.diff import merge
 from c4py.encoder import dumps
 from c4py.reconcile import ReconcilePlan, reconcile
 from c4py.store import FSStore
@@ -163,15 +163,17 @@ def test_no_kind_change_keeps_the_released_order(tmp_path):
 def _both_names(tmp_path: Path):
     """A description naming x both as a file and as a folder, and its store.
 
-    The chain is t0 = {o, x as a file} followed by the patch from {o} to
-    {o, x/ = {y}}: byte for byte what `cat t0.c4m; c4 diff tb.c4m t1.c4m`
-    writes with the Go reference's CLI.
+    It is what the three-way merge returns for a kind clash it reports (both
+    entries kept, neither renamed): the merge of t0 = {o, x as a file} and
+    t1 = {o, x/ = {y}} over no base, as the Go reference's test makes it.
+    Until 1.0.28 it was made from a patch made for another state, t0 followed
+    by the patch from {o} to t1, which every reader now refuses.
     """
     store = FSStore(tmp_path / "store")
     t0 = scan(_tree(tmp_path / "t0", {"o": b"o\n", "x": b"a file named x\n"}), store=store)
-    tb = scan(_tree(tmp_path / "tb", {"o": b"o\n"}))
     t1 = scan(_tree(tmp_path / "t1", {"o": b"o\n", "x/y": b"inside the folder x\n"}), store=store)
-    m = loads(dumps(t0) + patch_diff(tb, t1))
+    m, conflicts = merge(None, t0, t1)
+    assert [c.path for c in conflicts] == ["x"]
     named = [(p, e.is_dir()) for p, e in m.flat_entries() if p == "x"]
     assert named == [("x", False), ("x", True)]
     return m, store
