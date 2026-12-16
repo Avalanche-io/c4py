@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 
 from .entry import Entry
 from .id import C4ID
-from .manifest import Manifest, _derive_dirs, range_data_for
+from .manifest import Manifest, _derive_dirs, _refuse_fragment, range_data_for
 
 
 @dataclass
@@ -144,7 +144,15 @@ def diff(a: Manifest, b: Manifest) -> DiffResult:
     Returns:
         DiffResult with entries categorized as added, removed, modified, or same.
         Entries are matched by full path (name + depth position in tree).
+
+    Raises:
+        ValueError: either manifest is a fragment (its ``base`` is set),
+            naming the base. A fragment is a patch over a base kept
+            elsewhere, not a tree; apply it to the state it names first
+            (``apply_patch``).
     """
+    _refuse_fragment(a, "diff")
+    _refuse_fragment(b, "diff")
     a_map = _entry_paths(a.entries)
     b_map = _entry_paths(b.entries)
 
@@ -202,7 +210,17 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
     Returns:
         c4m patch text (str), starting with the base C4 ID line, or "" when
         there is nothing to patch
+
+    Raises:
+        ValueError: either manifest is a fragment (its ``base`` is set),
+            naming the base. A fragment is a patch over a base kept
+            elsewhere, not a tree; apply it to the state it names first
+            (``apply_patch``). Through the 1.0.28 gate a fragment was taken
+            for the tree of its section alone: ``patch_diff(A, fragment)``
+            wrote a patch removing every file only the base held.
     """
+    _refuse_fragment(old, "patch_diff")
+    _refuse_fragment(new, "patch_diff")
     old_id = old.compute_c4id()
 
     old_map = _entry_paths(old.entries)
@@ -375,7 +393,24 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
 
     Returns:
         New manifest with patch applied
+
+    Raises:
+        ValueError: ``base`` is a fragment (its ``base`` is set); or the
+            patch is a fragment, given as a Manifest, that names a state
+            other than ``base``'s C4 ID. Both are named. A fragment applied
+            onto the state it names is that fragment made whole. Through the
+            1.0.28 gate the named state was never checked, so a patch made
+            for one tree was applied to another, an empty one included.
     """
+    _refuse_fragment(base, "apply_patch")
+    if isinstance(patch_entries, Manifest) and patch_entries.base is not None:
+        have = base.compute_c4id()
+        if have != patch_entries.base:
+            raise ValueError(
+                f"unresolved external base {patch_entries.base}: apply_patch "
+                f"was given a patch that names {patch_entries.base} to apply "
+                f"onto {have}; make it whole first, onto the state it names"
+            )
     patch_range: dict[C4ID, object] = {}
     if isinstance(patch_entries, Manifest):
         patch_range = patch_entries._range_data
@@ -407,7 +442,14 @@ def resolve_chain(manifest: Manifest) -> Manifest:
 
     Returns:
         The fully resolved manifest (final state after all patches)
+
+    Raises:
+        ValueError: the manifest is a fragment (its ``base`` is set), naming
+            the base: c4py reads no store for it, so it can't resolve the
+            chain. Through the 1.0.28 gate the fragment was returned as if
+            resolved.
     """
+    _refuse_fragment(manifest, "resolve_chain")
     sections = getattr(manifest, "patch_sections", None)
     if not sections or len(sections) <= 1:
         return manifest
@@ -433,7 +475,13 @@ def log_chain(manifest: Manifest) -> list[PatchInfo]:
 
     Returns:
         List of PatchInfo, one per version (base + each patch)
+
+    Raises:
+        ValueError: the manifest is a fragment (its ``base`` is set), naming
+            the base. Through the 1.0.28 gate its section was listed as the
+            first version, with the C4 ID of the section alone.
     """
+    _refuse_fragment(manifest, "log_chain")
     sections = getattr(manifest, "patch_sections", None)
     if not sections:
         # No patch chain — treat the entire manifest as the base
@@ -696,7 +744,15 @@ def merge(
         Tuple of (merged manifest, list of conflicts)
 
     Reference: github.com/Avalanche-io/c4/c4m/merge.go
+
+    Raises:
+        ValueError: any of the three is a fragment (its ``base`` is set),
+            naming the base. Through the 1.0.28 gate a fragment was merged
+            as the tree of its section alone, and the result read as whole.
     """
+    for m in (base, local, remote):
+        if m is not None:
+            _refuse_fragment(m, "merge")
     if base is None:
         base = Manifest()
 

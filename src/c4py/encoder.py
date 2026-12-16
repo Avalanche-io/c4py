@@ -48,7 +48,9 @@ def dumps(manifest: Manifest, *, pretty: bool = False) -> str:
         pretty: if True, use ergonomic formatting (padded, local time)
 
     Returns:
-        c4m text (UTF-8, LF line endings)
+        c4m text (UTF-8, LF line endings). A fragment (a manifest whose
+        ``base`` is set) is written with its base's bare C4 ID first, so it
+        reads back as the same fragment.
 
     Canonical format rules:
     - No indentation
@@ -82,6 +84,12 @@ def dumps(manifest: Manifest, *, pretty: bool = False) -> str:
     m = manifest.copy()
     m.sort_entries()
 
+    # A fragment (a patch over a base kept elsewhere) is written as one: its
+    # base's bare C4 ID first, so it reads back as the same fragment. Through
+    # the 1.0.28 gate the base line was dropped, and the text read back as
+    # the section alone, a whole tree that reconcile then applied.
+    head = f"{m.base}\n" if m.base is not None else ""
+
     indent_width = 2
 
     # Inline range data (a folded sequence's bare-concatenated member ID
@@ -100,7 +108,7 @@ def dumps(manifest: Manifest, *, pretty: bool = False) -> str:
             lines.append(entry.format(indent_width, pretty=False))
             lines.append("\n")
         lines.extend(tail)
-        return "".join(lines)
+        return head + "".join(lines)
 
     # Pretty mode
     # Calculate max size for padding
@@ -118,7 +126,7 @@ def dumps(manifest: Manifest, *, pretty: bool = False) -> str:
         lines.append(line)
         lines.append("\n")
     lines.extend(tail)
-    return "".join(lines)
+    return head + "".join(lines)
 
 
 def _calculate_c4id_column(m: Manifest, indent_width: int, max_size: int) -> int:

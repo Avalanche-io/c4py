@@ -76,8 +76,21 @@ def validate(manifest: Manifest) -> ValidationResult:
     - Valid C4 ID format
     - Directory names end with /
     - Entries properly nested under parent directories
+    - Not a fragment: a Manifest whose ``base`` is set is a patch over a
+      base kept elsewhere, not a tree. Its lines are still checked, and one
+      top-level error says "fragment", naming the base, so it is never
+      reported valid. Through the 1.0.28 gate a fragment was reported valid.
     """
     result = ValidationResult()
+
+    if manifest.base is not None:
+        result.issues.append(Issue(
+            severity=Severity.ERROR,
+            message=(
+                f"fragment: a patch over base {manifest.base}, not a whole "
+                "tree; make it whole first (apply_patch onto the state it names)"
+            ),
+        ))
 
     if not manifest.entries:
         return result

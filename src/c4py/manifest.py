@@ -46,14 +46,16 @@ class Manifest:
         if isinstance(key, int):
             return self.entries[key]
         # Path-based lookup
-        for path, entry in self.flat_entries():
+        _refuse_fragment(self, "path lookup")
+        for path, entry in self._flat_entries():
             if path == key:
                 return entry
         raise KeyError(key)
 
     def __contains__(self, item: object) -> bool:
         if isinstance(item, str):
-            for path, _ in self.flat_entries():
+            _refuse_fragment(self, "path lookup")
+            for path, _ in self._flat_entries():
                 if path == item:
                     return True
             return False
@@ -83,9 +85,15 @@ class Manifest:
         depths, with none of the folders above them, so its written text
         read back at other paths: under a file, under no folder, or, when a
         predicate kept a folder and a deeper file, under that folder.
+
+        Raises:
+            ValueError: this manifest is a fragment (its ``base`` is set),
+                naming the base. Through the 1.0.28 gate the result dropped
+                the base and read as the section alone, a whole tree.
         """
         from copy import deepcopy
 
+        _refuse_fragment(self, "filter")
         keep: Callable[[str, Entry], bool]
         if isinstance(pattern_or_func, str):
             pattern = pattern_or_func
@@ -93,7 +101,7 @@ class Manifest:
         else:
             keep = pattern_or_func
 
-        flat = list(self.flat_entries())
+        flat = list(self._flat_entries())
         present: set[str] = set()
         for path, entry in flat:
             if not keep(path, entry):
@@ -125,8 +133,9 @@ class Manifest:
 
         Returns {c4id: [path1, path2, ...]} for IDs appearing more than once.
         """
+        _refuse_fragment(self, "duplicates")
         by_id: dict[C4ID, list[str]] = {}
-        for path, entry in self.flat_entries():
+        for path, entry in self._flat_entries():
             if entry.c4id is None or entry.c4id.is_nil():
                 continue
             by_id.setdefault(entry.c4id, []).append(path)
@@ -134,26 +143,27 @@ class Manifest:
 
     def files(self) -> Iterator[tuple[str, Entry]]:
         """Like flat_entries() but only yields non-directory entries."""
-        for path, entry in self.flat_entries():
-            if not entry.is_dir():
-                yield path, entry
+        _refuse_fragment(self, "files")
+        return ((p, e) for p, e in self._flat_entries() if not e.is_dir())
 
     def directories(self) -> Iterator[tuple[str, Entry]]:
         """Like flat_entries() but only yields directory entries."""
-        for path, entry in self.flat_entries():
-            if entry.is_dir():
-                yield path, entry
+        _refuse_fragment(self, "directories")
+        return ((p, e) for p, e in self._flat_entries() if e.is_dir())
 
     def file_count(self) -> int:
         """Number of non-directory entries."""
+        _refuse_fragment(self, "file_count")
         return sum(1 for _ in self.files())
 
     def dir_count(self) -> int:
         """Number of directory entries."""
+        _refuse_fragment(self, "dir_count")
         return sum(1 for _ in self.directories())
 
     def total_size(self) -> int:
         """Total size of all file entries in bytes."""
+        _refuse_fragment(self, "total_size")
         total = 0
         for _, entry in self.files():
             if entry.size != NULL_SIZE:
@@ -162,6 +172,7 @@ class Manifest:
 
     def human_total(self) -> str:
         """Human-readable total size ('8.4 TB', '256 MB', etc.)."""
+        _refuse_fragment(self, "human_total")
         return _human_size(self.total_size())
 
     def summary(self) -> str:
@@ -169,6 +180,7 @@ class Manifest:
 
         Example: '47,123 files, 892 directories, 8.4 TB total, 3,201 unique C4 IDs'
         """
+        _refuse_fragment(self, "summary")
         fc = self.file_count()
         dc = self.dir_count()
         ht = self.human_total()
@@ -294,6 +306,7 @@ class Manifest:
         """
         from .id import C4ID, DIGEST_SIZE, identify_bytes
 
+        _refuse_fragment(self, "compute_c4id")
         if any(is_path_name(e.name) for e in self.entries):
             return C4ID(b"\x00" * DIGEST_SIZE)
 
@@ -353,7 +366,18 @@ class Manifest:
                 if entry.is_dir():
                     continue
                 print(f"{path}: {entry.c4id}")
+
+        Raises:
+            ValueError: this manifest is a fragment (its ``base`` is set):
+                its entries are a patch, not a tree, so they have no paths
+                of their own. The base is named.
         """
+        _refuse_fragment(self, "flat_entries")
+        return self._flat_entries()
+
+    def _flat_entries(self) -> Iterator[tuple[str, Entry]]:
+        """flat_entries() without the fragment check, for callers that
+        have made it."""
         path_stack: list[str] = []
         for entry in self.entries:
             while len(path_stack) > entry.depth:
@@ -372,6 +396,25 @@ class Manifest:
 
 # The clock filter reads, once per call, for the time of the folders it
 # changes. Tests set it.
+def _refuse_fragment(m: Manifest, what: str) -> None:
+    """Refuse a fragment, naming its base.
+
+    A c4m whose first line is a bare C4 ID is a fragment: a patch over a base
+    kept elsewhere. It describes no tree by itself, so a function that would
+    build a new Manifest from it, or compare it as a tree, refuses it rather
+    than take the patch for the whole tree. ``apply_patch(base, fragment)``
+    onto the state it names makes it whole. Through the 1.0.28 gate,
+    ``filter``, ``merge`` and ``patch_diff`` dropped the base, and the result
+    read as the section alone.
+    """
+    if m.base is not None:
+        raise ValueError(
+            f"unresolved external base {m.base}: {what} can't use a c4m that "
+            "is a patch over a base; make it whole first (apply_patch onto "
+            "the state it names)"
+        )
+
+
 def _filter_now() -> datetime:
     return datetime.now(timezone.utc)
 
