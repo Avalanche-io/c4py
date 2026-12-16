@@ -149,7 +149,7 @@ def test_workspace_checkout_keeps_lost_bytes_in_its_store(tmp_path):
 
 
 class _Watching(FSStore):
-    """A store that records what the folder held at each put."""
+    """A store that records what the folder had at each put."""
 
     def __init__(self, root: Path, folder: Path) -> None:
         super().__init__(root)
@@ -274,3 +274,19 @@ def test_removing_a_link_loses_no_bytes(tmp_path):
     (folder / "link").symlink_to("a")
     reconcile(target, folder)
     assert sorted(os.listdir(folder)) == ["a"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX modes")
+def test_an_overwrite_keeps_the_files_mode_where_the_target_states_none(tmp_path):
+    # Writes replace a file rather than write into it (a staged link must
+    # never change); a null mode still never overwrites the file's own.
+    store = FSStore(tmp_path / "store")
+    target = _target(tmp_path, T, store=store)
+    for path, entry in target.flat_entries():
+        if path == "b":
+            entry.mode = 0  # null: no stated mode
+    folder = _tree(tmp_path / "work", D)
+    (folder / "b").chmod(0o600)
+    reconcile(target, folder, store=store)
+    assert (folder / "b").read_bytes() == b"new-b\n"
+    assert (folder / "b").stat().st_mode & 0o777 == 0o600

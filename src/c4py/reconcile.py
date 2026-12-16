@@ -145,7 +145,7 @@ def reconcile(
         _keep(lost, directory, store)
 
     # Content the store doesn't hold comes from the folder's own files,
-    # held under a hidden folder until the run ends (see _stage).
+    # kept under a hidden folder until the run ends (see _stage).
     stage = _stage(plan, manifest, directory, store, disk)
     try:
         result = _execute_plan(plan, directory, store, manifest, progress, stage)
@@ -233,7 +233,7 @@ class _Stage:
     bytes that the run copies to another name."""
 
     root: Path
-    held: set[C4ID] = field(default_factory=set)
+    ids: set[C4ID] = field(default_factory=set)
 
     def path(self, c4id: C4ID) -> Path:
         return self.root / str(c4id)
@@ -250,7 +250,7 @@ def _stage(
     the folder's own file of that C4 ID, before the first change: a hard link
     (a copy where links can't be made), so a write over the source, or its
     removal, doesn't take the bytes. Writes replace a file rather than write
-    into it, so a held link is never changed."""
+    into it, so a staged link is never changed."""
     local: dict[C4ID, str] = {}
     for rel, c4id in disk.items():
         if c4id is not None and c4id not in local:
@@ -274,7 +274,7 @@ def _stage(
                 os.link(src, stage.path(c4id))
             except OSError:
                 shutil.copyfile(src, stage.path(c4id))
-            stage.held.add(c4id)
+            stage.ids.add(c4id)
     except BaseException:
         shutil.rmtree(stage.root, ignore_errors=True)
         raise
@@ -620,7 +620,7 @@ def _execute_plan(
 
 def _write_content(dest: Path, c4id: C4ID, store: Store | None, stage: _Stage | None) -> None:
     """Write the content of *c4id* to *dest*, from the store or from the
-    folder's own bytes held in *stage*.
+    folder's own bytes staged in *stage*.
 
     The bytes go to a new file beside *dest* that then replaces it, so a
     file's old inode, which a stage may hold as a hard link, is never
@@ -631,7 +631,7 @@ def _write_content(dest: Path, c4id: C4ID, store: Store | None, stage: _Stage | 
     """
     if store is not None and store.has(c4id):
         reader = store.get(c4id)
-    elif stage is not None and c4id in stage.held:
+    elif stage is not None and c4id in stage.ids:
         reader = open(stage.path(c4id), "rb")
     else:
         assert store is not None
