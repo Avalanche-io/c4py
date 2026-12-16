@@ -48,9 +48,17 @@ def load(source: str | IO[str]) -> Manifest:
 
     Args:
         source: file path (str) or text-mode file object
+
+    A file is read with no newline translation (``newline=""``), so a CR in
+    it reaches the decoder and is refused, as the c4 CLI refuses it ("CR
+    (0x0D) not allowed"). Through the 1.0.28 gate load(path) read in
+    universal-newline mode, which turned CRLF into LF, so a CRLF c4m that
+    loads() and the CLI refuse was read. A stream is read as given: one the
+    caller opened in text mode with the default newline handling has
+    already turned CRLF into LF; open it with ``newline=""`` to keep it.
     """
     if isinstance(source, str):
-        with open(source, encoding="utf-8") as f:
+        with open(source, encoding="utf-8", newline="") as f:
             return loads(f.read())
     return loads(source.read())
 
