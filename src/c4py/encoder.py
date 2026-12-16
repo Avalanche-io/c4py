@@ -35,8 +35,8 @@ def dump(manifest: Manifest, dest: str | IO[str], *, pretty: bool = False) -> No
     text = dumps(manifest, pretty=pretty)
     if isinstance(dest, str):
         # No newline translation: c4m is LF-only on every platform. Through
-        # the 1.0.28 gate a text-mode write on Windows wrote CRLF, which the
-        # c4 CLI and loads() refuse.
+        # 1.0.27 a text-mode write on Windows wrote CRLF, which the c4 CLI
+        # and loads() refuse.
         with open(dest, "w", encoding="utf-8", newline="") as f:
             f.write(text)
     else:

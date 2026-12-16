@@ -147,25 +147,51 @@ class TestParse:
 
     def test_invalid_length(self):
         import pytest
-        with pytest.raises(ValueError, match="90 characters"):
+        with pytest.raises(ValueError, match="not a C4 ID: length:"):
             parse("c4short")
 
     def test_invalid_prefix(self):
         import pytest
-        with pytest.raises(ValueError, match="start with"):
+        with pytest.raises(ValueError, match="not a C4 ID: prefix:"):
             parse("xx" + "1" * 88)
 
     def test_invalid_character(self):
         import pytest
         # '0' is not in base58 alphabet
-        with pytest.raises(ValueError, match="Invalid base58"):
+        with pytest.raises(ValueError, match="not a C4 ID: character 2:"):
             parse("c4" + "0" * 88)
 
     def test_overflow_value(self):
         """C4 ID with all 'z' chars decodes to > 2^512 — must raise ValueError."""
         import pytest
-        with pytest.raises(ValueError, match="exceeds 512-bit"):
+        with pytest.raises(ValueError, match="not a C4 ID: range:"):
             parse("c4" + "z" * 88)
+
+    def test_value_boundary_2_512(self):
+        """The largest digest, 2^512 - 1, parses; 2^512, one more, is refused
+        (core aligns its parser to refuse both a missing c4 prefix and a value
+        of 2^512 or more; c4py already did, now pinned at the edge)."""
+        import pytest
+
+        from c4py.id import BASE58_ALPHABET
+
+        def encode(n: int) -> str:
+            s = ""
+            while n:
+                n, r = divmod(n, 58)
+                s = BASE58_ALPHABET[r] + s
+            return "c4" + s.rjust(88, "1")
+
+        top = parse(encode(2**512 - 1))
+        assert top.digest == b"\xff" * 64
+        with pytest.raises(ValueError, match="not a C4 ID: range:"):
+            parse(encode(2**512))
+
+    def test_uppercase_prefix_refused(self):
+        import pytest
+        good = str(identify_bytes(b"x"))
+        with pytest.raises(ValueError, match="not a C4 ID: prefix:"):
+            parse("C4" + good[2:])
 
 
 class TestTreeID:

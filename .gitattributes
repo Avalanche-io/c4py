@@ -12,3 +12,4 @@ tests/vectors/folded-range-refusal/** -text
 tests/vectors/chain-base-vector/* -text
 tests/vectors/folder-time-vector/* -text
 tests/vectors/merge-vector/** -text
+tests/vectors/id-parse-vector/* -text

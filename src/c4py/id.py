@@ -206,32 +206,72 @@ def verify(path: str | os.PathLike[str], expected: C4ID) -> bool:
     return identify_file(path) == expected
 
 
-def parse(s: str) -> C4ID:
-    """Parse a 90-character C4 ID string into a C4ID.
+def parse(s: str | bytes) -> C4ID:
+    """Parse a C4 ID into a C4ID, strictly.
 
-    Raises ValueError if the string is not a valid C4 ID.
+    A C4 ID is exactly 90 bytes: "c4", then 88 base-58 digits, left-padded
+    with "1", naming a number below 2^512 (the 64-byte digest). Anything
+    else is not a C4 ID and is refused, never truncated or wrapped. The
+    checks are made in this order, and the ValueError names the first that
+    fails: ``length``, ``prefix``, ``character N`` (the first byte, 0-based,
+    outside the base-58 alphabet), ``range``. A str is measured as its UTF-8
+    bytes. This is c4py's one ID parser: the decoder, the validator, the
+    store and the CLI all read ID text through it (the shared parse vector,
+    tests/vectors/id-parse-vector).
     """
     return C4ID(_parse_to_digest(s))
 
 
-def _parse_to_digest(s: str) -> bytes:
-    """Parse a C4 ID string and return the raw 64-byte digest."""
-    if len(s) != C4_ID_LENGTH:
-        raise ValueError(f"C4 ID must be {C4_ID_LENGTH} characters, got {len(s)}")
-    if s[:2] != C4_PREFIX:
-        raise ValueError(f"C4 ID must start with '{C4_PREFIX}', got '{s[:2]}'")
+def _id_bytes(s: str | bytes) -> bytes:
+    if isinstance(s, bytes):
+        return s
+    if s.isascii():
+        return s.encode("ascii")
+    try:
+        return s.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return s.encode("utf-8", "surrogatepass")
 
-    num = 0
+
+_DIGIT = {ord(c): v for c, v in BASE58_MAP.items()}
+
+# The largest C4 ID: the digest of 64 bytes of 0xff. The width is fixed, so a
+# number of 2^512 or more is exactly 88 digits that compare greater than
+# these, digit by digit in alphabet order (tests pin it against the encoder).
+_MAX_C4ID = (
+    "c467rpwLCuS5DGA8KGZXKsVQ7dnPb9goRLoKfgGbLfQg9Wo"
+    "LUgNY77E2jT11fem3coV9nAkguBACzrU1iyZM4B8roQ"
+)
+_MAX_DIGITS = bytes(_DIGIT[ord(c)] for c in _MAX_C4ID[2:])
+
+
+def _parse_to_digest(s: str | bytes) -> bytes:
+    """Parse a C4 ID and return the raw 64-byte digest (see parse).
+
+    The text is checked first (length, prefix, characters, range), then
+    decoded.
+    """
+    b = _id_bytes(s)
+    if len(b) != C4_ID_LENGTH:
+        raise ValueError(f"not a C4 ID: length: {len(b)} bytes, a C4 ID is {C4_ID_LENGTH}")
+    if b[:2] != b"c4":
+        raise ValueError(f"not a C4 ID: prefix: it begins {b[:2]!r}, not b'c4'")
+    digits = bytearray(88)
     for i in range(2, C4_ID_LENGTH):
-        c = s[i]
-        val = BASE58_MAP.get(c)
+        val = _DIGIT.get(b[i])
         if val is None:
-            raise ValueError(f"Invalid base58 character '{c}' at position {i}")
-        num = num * 58 + val
-
-    if num.bit_length() > 512:
-        raise ValueError("C4 ID value exceeds 512-bit range")
-
+            raise ValueError(
+                f"not a C4 ID: character {i}: {bytes([b[i]])!r} is not a base-58 digit"
+            )
+        digits[i - 2] = val
+    if bytes(digits) > _MAX_DIGITS:
+        raise ValueError(
+            "not a C4 ID: range: its digits pass the largest C4 ID's, so it names "
+            "2^512 or more, past a 64-byte digest"
+        )
+    num = 0
+    for d in digits:
+        num = num * 58 + d
     return num.to_bytes(DIGEST_SIZE, byteorder="big")
 
 

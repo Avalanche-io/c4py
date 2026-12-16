@@ -39,9 +39,6 @@ from .entry import (
 from .id import C4_ID_LENGTH, C4ID, parse
 from .manifest import Manifest
 
-# C4 ID pattern: c4 followed by 88 base58 characters
-_C4ID_PATTERN = re.compile(r"^c4[1-9A-HJ-NP-Za-km-z]{88}$")
-
 
 def load(source: str | IO[str]) -> Manifest:
     """Load a c4m manifest from a file path or text stream.
@@ -51,7 +48,7 @@ def load(source: str | IO[str]) -> Manifest:
 
     A file is read with no newline translation (``newline=""``), so a CR in
     it reaches the decoder and is refused, as the c4 CLI refuses it ("CR
-    (0x0D) not allowed"). Through the 1.0.28 gate load(path) read in
+    (0x0D) not allowed"). Through 1.0.27 load(path) read in
     universal-newline mode, which turned CRLF into LF, so a CRLF c4m that
     loads() and the CLI refuse was read. A stream is read as given: one the
     caller opened in text mode with the default newline handling has
@@ -135,7 +132,11 @@ class _Decoder:
                 continue
 
             # Check for inline ID list (>90 chars, multiple of 90, all valid C4 IDs)
-            if _is_inline_id_list(trimmed):
+            try:
+                is_list = _is_inline_id_list(trimmed)
+            except ValueError as exc:
+                raise ValueError(f"line {self.line_num}: {exc}") from None
+            if is_list:
                 # Range data — store keyed by C4 ID of the line itself
                 from .id import identify_bytes
                 line_id = identify_bytes(trimmed.encode("utf-8"))
@@ -653,13 +654,24 @@ def _is_bare_c4id(s: str) -> bool:
 
 
 def _is_inline_id_list(s: str) -> bool:
-    """True if the line is a bare-concatenated ID list (>90 chars, multiple of 90)."""
+    """True if the line is a bare-concatenated ID list (>90 chars, multiple
+    of 90, every 90-byte piece a C4 ID by the one parser).
+
+    A line shaped as a list (every piece opening "c4") whose piece is not a
+    C4 ID is refused, naming the piece and the parser's kind; through
+    1.0.27 a pattern let 88 digits naming 2^512 or more through, and
+    the line was kept as an ID list.
+    """
     n = len(s)
     if n <= 90 or n % 90 != 0 or s[0] != "c" or s[1] != "4":
         return False
+    if any(s[i:i + 2] != "c4" for i in range(0, n, 90)):
+        return False
     for i in range(0, n, 90):
-        if not _C4ID_PATTERN.match(s[i:i + 90]):
-            return False
+        try:
+            parse(s[i:i + 90])
+        except ValueError as e:
+            raise ValueError(f"ID list, piece {i // 90 + 1}: {e}") from None
     return True
 
 

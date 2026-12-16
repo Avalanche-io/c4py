@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from .entry import NULL_SIZE, Entry, is_null_timestamp
-from .id import BASE58_ALPHABET, C4_ID_LENGTH, C4_PREFIX
+from .id import BASE58_ALPHABET, C4_ID_LENGTH, C4_PREFIX, parse
 from .manifest import Manifest
 
 
@@ -349,20 +349,16 @@ def validate_c4id_string(id_str: str) -> list[str]:
 
     Returns a list of error messages (empty if valid).
     Used for validating C4 IDs from c4m text before parsing.
+
+    One message at most: c4py's one parser decides (``parse``), and its
+    error names the first check that fails (length, prefix, character N,
+    range). Through 1.0.27 this checked a pattern only, and passed
+    88 digits naming 2^512 or more, which no digest is.
     """
-    errors: list[str] = []
-
     if id_str == "-":
-        return errors
-
-    if not id_str.startswith(C4_PREFIX):
-        errors.append(f"C4 ID must start with '{C4_PREFIX}'")
-        return errors
-
-    if len(id_str) != C4_ID_LENGTH:
-        errors.append(f"C4 ID must be {C4_ID_LENGTH} characters, got {len(id_str)}")
-
-    if not _C4ID_PATTERN.match(id_str):
-        errors.append("C4 ID contains invalid base58 characters")
-
-    return errors
+        return []
+    try:
+        parse(id_str)
+    except ValueError as e:
+        return [str(e)]
+    return []
