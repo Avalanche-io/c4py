@@ -228,8 +228,9 @@ def test_apply_patch_onto_another_state_is_refused(world: dict) -> None:
     with pytest.raises(ValueError) as exc:
         apply_patch(b, frag)
     text = str(exc.value)
-    assert f"names {frag.base}" in text, text
-    assert str(b.compute_c4id()) in text, text
+    # What is so: the base is named, and it is the wrong one, not unresolved.
+    assert f"the patch names base {frag.base}; the state given is {b.compute_c4id()}" in text, text
+    assert "unresolved" not in text, text
 
 
 def test_apply_patch_onto_an_empty_manifest_is_refused(world: dict) -> None:

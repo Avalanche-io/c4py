@@ -76,7 +76,9 @@ Key interop points:
    - Reject @ directives, CR characters, invalid UTF-8
    - Skip inline ID list lines (range data): len > 90, len % 90 == 0, all 90-char
      chunks are valid C4 IDs. These are NOT patch boundaries.
-   - Bare C4 ID lines (exactly 90 chars) are patch boundaries
+   - Bare C4 ID lines (exactly 90 chars) are patch boundaries; one on the
+     first line makes the c4m a message fragment (`base` set), which
+     describes no tree until it is made whole
    - Reference: Go `c4m/decoder.go`
    - Reference: Go `c4m/chain.go`
 
@@ -108,11 +110,12 @@ Key interop points:
 10. **diff.py** — Implement all functions:
     - `diff(a, b)` — high-level comparison: match by path, categorize as
       added/removed/modified/same
-    - `patch_diff(old, new)` — produce c4m patch text. First line is bare C4 ID
-      of old (base state). Patch entry semantics: exact duplicate = removal,
+    - `patch_diff(old, new)` — produce c4m patch text, a message fragment: its
+      first line is old's C4 ID (its base). Patch entry semantics: exact duplicate = removal,
       same path different content = modification, new path = addition.
       Maps to: `c4 diff before.c4m after.c4m`
-    - `apply_patch(base, entries)` — apply patch entries to base manifest
+    - `apply_patch(base, entries)` — apply patch entries to base manifest; a
+      message fragment applies only onto the state it names
     - `resolve_chain(manifest)` — resolve all patches to final state.
       Maps to: `c4 patch project.c4m`
     - `log_chain(manifest)` — enumerate patches with summary stats.

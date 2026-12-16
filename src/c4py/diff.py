@@ -407,9 +407,9 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
         have = base.compute_c4id()
         if have != patch_entries.base:
             raise ValueError(
-                f"unresolved external base {patch_entries.base}: apply_patch "
-                f"was given a patch that names {patch_entries.base} to apply "
-                f"onto {have}; make it whole first, onto the state it names"
+                f"the patch names base {patch_entries.base}; the state given "
+                f"is {have}: apply_patch applies a patch only onto the state "
+                "it names"
             )
     patch_range: dict[C4ID, object] = {}
     if isinstance(patch_entries, Manifest):

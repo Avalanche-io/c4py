@@ -151,9 +151,10 @@ diff.same       # identical entries
 # Produce a c4m patch (like `c4 diff before.c4m after.c4m`)
 patch_text = c4py.patch_diff(old_manifest, new_manifest)
 
-# c4m files can contain version histories (base + patches).
+# A c4m can hold a version history: a whole listing, then patches.
 # load() applies every patch as it reads, so a loaded chain is already its
 # final state (like `c4 patch project.c4m`); resolve_chain returns it as is.
+# One that opens with a bare C4 ID instead is a message fragment (below).
 final = c4py.load("project.c4m")
 
 # load() keeps no sections, so log_chain of a loaded file gives one entry,
@@ -161,11 +162,12 @@ final = c4py.load("project.c4m")
 for info in c4py.log_chain(final):
     print(f"{info.index}  {info.c4id}  +{info.added} -{info.removed} ~{info.modified}")
 
-# A c4m that opens with a bare C4 ID is a fragment: a patch over a base kept
-# elsewhere. load() keeps the base's C4 ID in .base and dump() writes it back,
-# but everything that reads it as a tree (compute_c4id, diff, filter, merge,
-# reconcile, ...) refuses it, naming the base. Make it whole first, onto the
-# state it names (apply_patch checks that C4 ID):
+# A c4m that opens with a bare C4 ID is a message fragment: it describes no
+# tree by itself. load() keeps its base's C4 ID in .base and dump() writes it
+# back, but it must be made whole before it is applied or read as a tree:
+# compute_c4id, diff, filter, merge, reconcile and the rest refuse it, naming
+# the base. Make it whole onto the state it names (apply_patch checks that
+# C4 ID):
 whole = c4py.apply_patch(c4py.load("base.c4m"), c4py.load("fragment.c4m"))
 ```
 
