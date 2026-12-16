@@ -160,6 +160,13 @@ final = c4py.load("project.c4m")
 # the final state. For a file's history use `c4 log project.c4m`.
 for info in c4py.log_chain(final):
     print(f"{info.index}  {info.c4id}  +{info.added} -{info.removed} ~{info.modified}")
+
+# A c4m that opens with a bare C4 ID is a fragment: a patch over a base kept
+# elsewhere. load() keeps the base's C4 ID in .base and dump() writes it back,
+# but everything that reads it as a tree (compute_c4id, diff, filter, merge,
+# reconcile, ...) refuses it, naming the base. Make it whole first, onto the
+# state it names (apply_patch checks that C4 ID):
+whole = c4py.apply_patch(c4py.load("base.c4m"), c4py.load("fragment.c4m"))
 ```
 
 ### Validation
