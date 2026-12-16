@@ -181,7 +181,7 @@ def _lost(
     A link, a named pipe or a device holds no file bytes, so removing one
     loses none.
     """
-    wanted = {e.c4id for _, e in manifest.flat_entries() if not e.is_dir() and e.c4id is not None}
+    wanted = {e.c4id for _, e in manifest._flat_entries() if not e.is_dir() and e.c4id is not None}
     lost: list[tuple[str, C4ID | None]] = []
     seen: set[str] = set()
     for op in plan.operations:
@@ -256,7 +256,7 @@ def _stage(
     for rel, c4id in disk.items():
         if c4id is not None and c4id not in local:
             local[c4id] = rel
-    targets = {rel: e.c4id for rel, e in manifest.flat_entries() if not e.is_dir()}
+    targets = {rel: e.c4id for rel, e in manifest._flat_entries() if not e.is_dir()}
     needed: set[C4ID] = set()
     for op in plan.operations:
         c4id = targets.get(op.path)
@@ -363,7 +363,7 @@ def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_conte
     entries = manifest.entries
     folded: list[str] = []
     by_reference: list[str] = []
-    for i, (path, entry) in enumerate(manifest.flat_entries()):
+    for i, (path, entry) in enumerate(manifest._flat_entries()):
         if entry.is_sequence:
             folded.append(path)
             continue
@@ -378,8 +378,8 @@ def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_conte
             continue  # observed empty, no ID computed
         ident = str(entry.c4id) if entry.c4id is not None else "no C4 ID, size unknown"
         by_reference.append(f"  {path}: {ident}")
-    files = {p for p, e in manifest.flat_entries() if not e.is_dir()}
-    both = sorted(p for p, e in manifest.flat_entries() if e.is_dir() and p in files)
+    files = {p for p, e in manifest._flat_entries() if not e.is_dir()}
+    both = sorted(p for p, e in manifest._flat_entries() if e.is_dir() and p in files)
     if both:
         problems.append(
             f"{len(both)} {'name is' if len(both) == 1 else 'names are'} given both as a file "
@@ -400,7 +400,7 @@ def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_conte
         missing = set(plan.missing)
         lines = [
             f"  {rel}: {entry.c4id}"
-            for rel, entry in manifest.flat_entries()
+            for rel, entry in manifest._flat_entries()
             if not entry.is_dir() and entry.c4id in missing
         ]
         problems.append(f"missing content for {len(lines)} entries:\n" + "\n".join(lines))
@@ -423,7 +423,7 @@ def _build_plan(
     desired_files: dict[str, C4ID | None] = {}
     desired_dirs: set[str] = set()
 
-    for rel_path, entry in manifest.flat_entries():
+    for rel_path, entry in manifest._flat_entries():
         if entry.is_dir():
             desired_dirs.add(rel_path)
         else:
@@ -536,7 +536,7 @@ def _execute_plan(
 
     # Pre-build metadata lookup from manifest (path -> entry).
     meta: dict[str, Entry] = {}
-    for rel_path, entry in manifest.flat_entries():
+    for rel_path, entry in manifest._flat_entries():
         meta[rel_path] = entry
 
     # Directories this reconcile made. Their modes are applied after every
@@ -594,7 +594,7 @@ def _execute_plan(
     # made folder took its mode as soon as it was made, so the files and
     # folders under a dr-xr-xr-x or d--------- folder could not be written,
     # and the failures came back only in the returned errors.
-    dirs = [(p, e) for p, e in manifest.flat_entries() if e.is_dir()]
+    dirs = [(p, e) for p, e in manifest._flat_entries() if e.is_dir()]
     for rel_path, entry in sorted(dirs, key=lambda t: t[0].count("/"), reverse=True):
         full = directory / rel_path
         if not full.is_dir():
