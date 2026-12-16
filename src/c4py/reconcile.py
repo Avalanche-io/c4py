@@ -4,15 +4,23 @@ Given a manifest and a target directory, reconcile computes the operations
 needed to bring the directory into the state described by the manifest, then
 optionally executes them.
 
-Content is pulled from a Store by C4 ID.  If the store is missing any
-required objects the caller gets a clear list of what is absent so it can
-be fetched before retrying.
+Content is pulled from a Store by C4 ID, or from the folder's own files when
+they hold it.  If neither holds a required object the caller gets a clear
+list of what is absent so it can be fetched before retrying.
+
+A file's only copy is never lost unless the caller says so: bytes the run
+would remove or write over, and that no target file holds, are put in the
+store and read back before the first change; with no store, reconcile
+raises unless ``without_keeping=True``.
 """
 
 from __future__ import annotations
 
 import os
+import secrets
+import shutil
 import stat
+import tempfile
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -21,9 +29,9 @@ from pathlib import Path
 
 from .decoder import load
 from .entry import Entry, is_null_timestamp
-from .id import C4ID, identify_file
+from .id import C4ID, identify, identify_file
 from .manifest import _EMPTY_LISTING_ID, Manifest
-from .store import Store, open_store
+from .store import Store, _configured_store
 
 
 @dataclass
@@ -64,19 +72,34 @@ def reconcile(
     store: Store | None = None,
     dry_run: bool = False,
     progress: ProgressCallback | None = None,
+    without_keeping: bool = False,
 ) -> ReconcileResult | ReconcilePlan:
     """Make *directory* match *manifest_or_path*.
+
+    A file's bytes are lost when the run removes the file, or writes other
+    bytes over it, and no file of the target has its C4 ID; a file that
+    can't be read has no C4 ID to check, and counts as lost. A swap, a
+    renumber, a rotation or a rename loses nothing. Lost bytes are put in
+    *store* and read back before the first change, and if that fails the run
+    raises having changed nothing. With no store, the run raises before any
+    change, naming the files, unless *without_keeping* is True. Through
+    1.0.27 reconcile removed and overwrote files and kept nothing, even in
+    the store it was given.
 
     Args:
         manifest_or_path: A loaded ``Manifest``, a c4m file path, or a c4m
             string path.
         directory: The target directory to reconcile.
-        store: Content store to pull file data from.  When ``None`` the
-            default store is discovered via ``open_store()``.
+        store: Content store to pull file data from, and to keep lost bytes
+            in.  When ``None`` the store ``C4_STORE`` or ``~/.c4/config``
+            names is used; with none configured, content comes only from
+            the folder's own files.
         dry_run: If ``True`` return a ``ReconcilePlan`` without touching
-            the filesystem.
+            the filesystem or the store.
         progress: Optional callback ``(op_type, path, index, total)`` invoked
             for every operation.
+        without_keeping: If ``True``, remove and overwrite without keeping
+            the lost bytes anywhere, store or not.
 
     Returns:
         ``ReconcilePlan`` when *dry_run* is True, ``ReconcileResult`` otherwise.
@@ -85,11 +108,11 @@ def reconcile(
     directory = Path(directory)
 
     if store is None:
-        store = open_store()
+        store = _configured_store()
 
     # Build the plan. Planning reads the folder and the store and changes
     # nothing.
-    plan, skipped = _build_plan(manifest, directory, store)
+    plan, skipped, disk = _build_plan(manifest, directory, store)
 
     # One rule, checked once, before the first change: reconcile removes a
     # file only when the description, read in full, says the folder that
@@ -99,6 +122,17 @@ def reconcile(
     # _refuse_incomplete).
     _refuse_incomplete(manifest, plan, missing_content=not dry_run)
 
+    # Bytes the run would lose: kept in the store, or the run is refused
+    # (see _lost and _keep).
+    lost = [] if without_keeping else _lost(manifest, plan, directory, disk)
+    if lost and store is None:
+        raise ValueError(
+            f"nothing was written or removed: {_count(lost)} would be removed or "
+            f"overwritten, and no store is given to keep "
+            f"{'it' if len(lost) == 1 else 'them'}: {_names(lost)}; pass a store "
+            "to keep them, or without_keeping=True to go on without keeping them"
+        )
+
     # Files with a null C4 ID name no content: left as they are, none
     # created, and named in one warning (see _warn_skipped).
     _warn_skipped(skipped, directory)
@@ -106,14 +140,154 @@ def reconcile(
     if dry_run:
         return plan
 
-    # Execute.
-    result = _execute_plan(plan, directory, store, manifest, progress)
+    if lost:
+        assert store is not None
+        _keep(lost, directory, store)
+
+    # Content the store doesn't hold comes from the folder's own files,
+    # held under a hidden folder until the run ends (see _stage).
+    stage = _stage(plan, manifest, directory, store, disk)
+    try:
+        result = _execute_plan(plan, directory, store, manifest, progress, stage)
+    finally:
+        if stage is not None:
+            shutil.rmtree(stage.root, ignore_errors=True)
     result.skipped = len(skipped)
     return result
 
 
 # How many skipped paths the warning names; the count gives the rest.
 _SHOWN = 5
+
+
+def _count(paths: list[tuple[str, C4ID | None]]) -> str:
+    return f"{len(paths)} file{'' if len(paths) == 1 else 's'}"
+
+
+def _names(paths: list[tuple[str, C4ID | None]]) -> str:
+    """The first five paths, each unreadable one marked, then how many more."""
+    shown = [p + ("" if c4id is not None else " (unreadable)") for p, c4id in paths[:_SHOWN]]
+    more = len(paths) - _SHOWN
+    return ", ".join(shown) + (f", and {more} more" if more > 0 else "")
+
+
+def _lost(
+    manifest: Manifest, plan: ReconcilePlan, directory: Path, disk: dict[str, C4ID | None]
+) -> list[tuple[str, C4ID | None]]:
+    """The regular files the plan removes or writes over whose bytes no file
+    of the target holds, each with its C4 ID (None: it can't be read).
+
+    A link, a named pipe or a device holds no file bytes, so removing one
+    loses none.
+    """
+    wanted = {e.c4id for _, e in manifest.flat_entries() if not e.is_dir() and e.c4id is not None}
+    lost: list[tuple[str, C4ID | None]] = []
+    seen: set[str] = set()
+    for op in plan.operations:
+        if op.type not in ("remove", "update") or op.path in seen:
+            continue
+        seen.add(op.path)
+        if not _regular(directory / op.path):
+            continue
+        c4id = disk.get(op.path)
+        if c4id is None or c4id not in wanted:
+            lost.append((op.path, c4id))
+    return lost
+
+
+def _keep(lost: list[tuple[str, C4ID | None]], directory: Path, store: Store) -> None:
+    """Put every lost file's bytes in *store* and read them back, before the
+    first change; raise ValueError, having changed nothing in the folder, if
+    any can't be kept."""
+    failed: list[tuple[str, C4ID | None]] = []
+    reasons: list[str] = []
+    for rel, c4id in lost:
+        if c4id is None:
+            failed.append((rel, c4id))
+            continue
+        try:
+            if not store.has(c4id):
+                with open(directory / rel, "rb") as f:
+                    put = store.put(f)
+                if put != c4id:
+                    raise OSError(f"the store kept {put}, not {c4id}")
+            reader = store.get(c4id)
+            try:
+                back = identify(reader)
+            finally:
+                reader.close()
+            if back != c4id:
+                raise OSError(f"the store gives back {back} for {c4id}")
+        except Exception as exc:  # noqa: BLE001
+            failed.append((rel, c4id))
+            reasons.append(f"{rel}: {exc}")
+    if failed:
+        raise ValueError(
+            f"nothing was written or removed: the store couldn't keep {_count(failed)} "
+            f"that would be removed or overwritten: {_names(failed)}"
+            + ("".join(f"\n  {r}" for r in reasons[:_SHOWN]))
+        )
+
+
+@dataclass
+class _Stage:
+    """A hidden folder in the destination holding, by C4 ID, the folder's own
+    bytes that the run copies to another name."""
+
+    root: Path
+    held: set[C4ID] = field(default_factory=set)
+
+    def path(self, c4id: C4ID) -> Path:
+        return self.root / str(c4id)
+
+
+def _stage(
+    plan: ReconcilePlan,
+    manifest: Manifest,
+    directory: Path,
+    store: Store | None,
+    disk: dict[str, C4ID | None],
+) -> _Stage | None:
+    """Hold every C4 ID a create or update reads that the store lacks, from
+    the folder's own file of that C4 ID, before the first change: a hard link
+    (a copy where links can't be made), so a write over the source, or its
+    removal, doesn't take the bytes. Writes replace a file rather than write
+    into it, so a held link is never changed."""
+    local: dict[C4ID, str] = {}
+    for rel, c4id in disk.items():
+        if c4id is not None and c4id not in local:
+            local[c4id] = rel
+    targets = {rel: e.c4id for rel, e in manifest.flat_entries() if not e.is_dir()}
+    needed: set[C4ID] = set()
+    for op in plan.operations:
+        c4id = targets.get(op.path)
+        if op.type not in ("create", "update") or c4id is None:
+            continue
+        if store is not None and store.has(c4id):
+            continue
+        needed.add(c4id)
+    if not needed:
+        return None
+    stage = _Stage(Path(tempfile.mkdtemp(prefix=".c4-stage-", dir=directory)))
+    try:
+        for c4id in sorted(needed, key=str):
+            src = directory / local[c4id]
+            try:
+                os.link(src, stage.path(c4id))
+            except OSError:
+                shutil.copyfile(src, stage.path(c4id))
+            stage.held.add(c4id)
+    except BaseException:
+        shutil.rmtree(stage.root, ignore_errors=True)
+        raise
+    return stage
+
+
+def _regular(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _warn_skipped(paths: list[str], directory: Path) -> None:
@@ -236,9 +410,14 @@ def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_conte
 
 
 def _build_plan(
-    manifest: Manifest, directory: Path, store: Store
-) -> tuple[ReconcilePlan, list[str]]:
-    """Compare manifest against *directory* and produce a ``ReconcilePlan``."""
+    manifest: Manifest, directory: Path, store: Store | None
+) -> tuple[ReconcilePlan, list[str], dict[str, C4ID | None]]:
+    """Compare manifest against *directory* and produce a ``ReconcilePlan``.
+
+    Also returns the paths skipped for a null C4 ID, and the C4 ID of every
+    regular file in the folder that the plan may touch (None where it can't
+    be read): the content the folder itself holds, and what a run would lose.
+    """
     plan = ReconcilePlan()
 
     # Collect desired state from manifest (full relative paths).
@@ -274,6 +453,22 @@ def _build_plan(
     # the name in neither state.
     file_to_dir = desired_dirs & existing_files
     dir_to_file = set(desired_files) & existing_dirs
+
+    # Every regular file the plan may touch, identified: those at a target
+    # path with content to compare and those it removes. They are the
+    # content the folder holds for a create, and what a run would lose.
+    disk: dict[str, C4ID | None] = {}
+    for rel_path in existing_files:
+        if rel_path in desired_files and desired_files[rel_path] is None:
+            continue
+        full = directory / rel_path
+        if not _regular(full):
+            continue
+        try:
+            disk[rel_path] = identify_file(str(full))
+        except OSError:
+            disk[rel_path] = None
+    local = {c4id for c4id in disk.values() if c4id is not None}
     after_rmdir: dict[str, ReconcileOp] = {}
 
     # 1. Directories to create (parents before children — sorted order gives us that).
@@ -297,10 +492,13 @@ def _build_plan(
 
         if rel_path in existing_files:
             full = directory / rel_path
-            if full.is_file() and identify_file(str(full)) == c4id:
-                continue  # already up to date
+            if rel_path in disk:
+                if disk[rel_path] == c4id:
+                    continue  # already up to date
+            elif full.is_file() and identify_file(str(full)) == c4id:
+                continue  # already up to date (through a link)
 
-        if c4id is not None and not store.has(c4id):
+        if c4id not in local and (store is None or not store.has(c4id)):
             plan.missing.append(c4id)
             continue
 
@@ -323,15 +521,16 @@ def _build_plan(
             if d in after_rmdir:
                 plan.operations.append(after_rmdir[d])
 
-    return plan, sorted(skipped)
+    return plan, sorted(skipped), disk
 
 
 def _execute_plan(
     plan: ReconcilePlan,
     directory: Path,
-    store: Store,
+    store: Store | None,
     manifest: Manifest,
     progress: ProgressCallback | None,
+    stage: _Stage | None,
 ) -> ReconcileResult:
     result = ReconcileResult()
     total = len(plan.operations)
@@ -362,7 +561,7 @@ def _execute_plan(
                 full.parent.mkdir(parents=True, exist_ok=True)
                 create_entry = meta.get(op.path)
                 if create_entry is not None and create_entry.c4id is not None:
-                    _write_from_store(full, create_entry.c4id, store)
+                    _write_content(full, create_entry.c4id, store, stage)
                     _apply_file_meta(full, create_entry, fresh=True)
                 else:
                     full.touch()
@@ -371,7 +570,7 @@ def _execute_plan(
             elif op.type == "update":
                 update_entry = meta.get(op.path)
                 if update_entry is not None and update_entry.c4id is not None:
-                    _write_from_store(full, update_entry.c4id, store)
+                    _write_content(full, update_entry.c4id, store, stage)
                     _apply_file_meta(full, update_entry, fresh=True)
                 result.updated += 1
 
@@ -421,16 +620,40 @@ def _execute_plan(
     return result
 
 
-def _write_from_store(dest: Path, c4id: C4ID, store: Store) -> None:
-    """Write content from store to *dest* atomically-ish."""
-    reader = store.get(c4id)
+def _write_content(dest: Path, c4id: C4ID, store: Store | None, stage: _Stage | None) -> None:
+    """Write the content of *c4id* to *dest*, from the store or from the
+    folder's own bytes held in *stage*.
+
+    The bytes go to a new file beside *dest* that then replaces it, so a
+    file's old inode, which a stage may hold as a hard link, is never
+    written into. The new file is made with the platform's default mode;
+    over an existing file it takes that file's mode, which _apply_file_meta
+    then sets from the entry when the entry states one (a null never
+    overwrites).
+    """
+    if store is not None and store.has(c4id):
+        reader = store.get(c4id)
+    elif stage is not None and c4id in stage.held:
+        reader = open(stage.path(c4id), "rb")
+    else:
+        assert store is not None
+        reader = store.get(c4id)  # raises ContentNotFound, naming it
+    tmp = dest.parent / f".{dest.name}.c4-tmp-{secrets.token_hex(4)}"
     try:
-        with open(dest, "wb") as f:
-            while True:
-                chunk = reader.read(65536)
-                if not chunk:
-                    break
-                f.write(chunk)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        with os.fdopen(fd, "wb") as f:
+            shutil.copyfileobj(reader, f, 65536)
+        try:
+            old = os.lstat(dest)
+            if stat.S_ISREG(old.st_mode):
+                os.chmod(str(tmp), stat.S_IMODE(old.st_mode))
+        except FileNotFoundError:
+            pass
+        os.replace(str(tmp), str(dest))
+    except BaseException:
+        if os.path.lexists(str(tmp)):
+            os.unlink(str(tmp))
+        raise
     finally:
         reader.close()
 

@@ -357,7 +357,19 @@ def open_store(path: str | Path | None = None) -> FSStore:
     """
     if path is not None:
         return FSStore(Path(os.path.expanduser(str(path))))
+    found = _configured_store()
+    if found is None:
+        raise ValueError(
+            "No content store configured. "
+            "Set C4_STORE=/path/to/store or pass path to open_store()."
+        )
+    return found
 
+
+def _configured_store() -> FSStore | None:
+    """The store C4_STORE or ~/.c4/config names, or None when neither names
+    one. A store that is named and can't be opened (a comma-separated list,
+    an S3 URL) raises, as open_store() does."""
     # Check environment
     env_store = os.environ.get("C4_STORE")
     if env_store:
@@ -382,10 +394,7 @@ def open_store(path: str | Path | None = None) -> FSStore:
         if store_path:
             return FSStore(Path(store_path))
 
-    raise ValueError(
-        "No content store configured. "
-        "Set C4_STORE=/path/to/store or pass path to open_store()."
-    )
+    return None
 
 
 def _read_config_store() -> str | None:

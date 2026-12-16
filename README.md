@@ -129,6 +129,15 @@ with store.get(c4id) as f:  # a binary file object
 manifest = c4py.scan("/projects/HERO", store=store)
 ```
 
+### Reconcile a Folder
+
+```python
+# Make a folder match a c4m file (like `c4 patch project.c4m DIR/`)
+c4py.reconcile("project.c4m", "/work/shot", store=store)
+```
+
+Bytes that `reconcile` or `Workspace.checkout` would remove or overwrite, and that no file of the target holds, are kept in the store first; with no store it refuses, changing nothing, unless you pass `without_keeping=True`.
+
 ### Diff and Patch Chains
 
 ```python

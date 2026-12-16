@@ -108,17 +108,22 @@ class Workspace:
         *,
         progress: Callable[[str, str, int, int], None] | None = None,
         dry_run: bool = False,
+        without_keeping: bool = False,
     ) -> ReconcileResult | ReconcilePlan:
         """Make the directory match this manifest.
 
         Only transfers content that differs from what's already on disk.
         Switching between manifests that share 90% of their content
-        only touches the 10% that differs.
+        only touches the 10% that differs. Bytes the checkout removes or
+        writes over, and that no file of the manifest holds, are kept in the
+        workspace's store first (see ``reconcile``).
 
         Args:
             manifest: Manifest object or path to c4m file
             progress: callback(op_type, path, index, total)
             dry_run: if True, return a plan without executing
+            without_keeping: if True, remove and overwrite without keeping
+                the lost bytes in the store
 
         Returns:
             ReconcileResult (or ReconcilePlan if dry_run)
@@ -132,6 +137,7 @@ class Workspace:
             store=self.store,
             progress=progress,
             dry_run=dry_run,
+            without_keeping=without_keeping,
         )
 
         if not dry_run:

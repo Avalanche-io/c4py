@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from c4py import Workspace, scan
+from c4py import Workspace, identify_bytes, scan
 from c4py.reconcile import reconcile
 from c4py.store import FSStore
 
@@ -100,6 +100,10 @@ def _swap(tmp_path: Path) -> tuple[Path, Path]:
 @pytest.mark.parametrize("case", [_renumber, _swap], ids=["renumber", "swap"])
 def test_reconcile_refuses_missing_content_before_touching(tmp_path, case):
     before, after = case(tmp_path)
+    # Since 1.0.28 reconcile takes content the folder already holds from the
+    # folder, so the renumber and the swap need nothing from the store; one
+    # file whose bytes are nowhere makes the content missing.
+    (after / "new.exr").write_bytes(b"in no folder and no store\n")
     target = scan(after)
     work = tmp_path / "work"
     shutil.copytree(before, work)
@@ -118,8 +122,8 @@ def test_reconcile_refuses_missing_content_before_touching(tmp_path, case):
     for rel, entry in target.flat_entries():
         if entry.is_dir() or entry.c4id is None:
             continue
-        if (work / rel).is_file() and (work / rel).read_bytes() == (after / rel).read_bytes():
-            continue  # already right: nothing missing for it
+        if (after / rel).read_bytes() in snap.values():
+            continue  # the folder holds it: nothing missing for it
         assert str(entry.c4id) in msg, f"{rel}'s C4 ID is not named"
         assert rel in msg, f"{rel} is not named"
 
@@ -246,11 +250,12 @@ def test_a_dry_run_lists_missing_content_without_raising(tmp_path):
     # before retrying." A dry run returns that list on the plan, and
     # changes nothing; only a run that would change the folder refuses.
     before, after = _swap(tmp_path)
+    (after / "new.txt").write_bytes(b"in no folder and no store\n")
     work = tmp_path / "work"
     shutil.copytree(before, work)
     snap = _snapshot(work)
     plan = reconcile(scan(after), work, store=FSStore(tmp_path / "empty-store"), dry_run=True)
-    assert len(plan.missing) == 2
+    assert [str(c) for c in plan.missing] == [str(identify_bytes(b"in no folder and no store\n"))]
     assert _snapshot(work) == snap
 
 
