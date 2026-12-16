@@ -76,3 +76,69 @@ def test_dump_writes_lf_only(tmp_path: Path, texts: dict[str, str], pretty: bool
     path = tmp_path / "out.c4m"
     dump(loads(texts["whole"]), str(path), pretty=pretty)
     assert b"\r" not in path.read_bytes()
+
+
+# Every reader that takes a c4m by path reaches the decoder through load(),
+# so each refuses a file holding CR the same way. One fixed and another left
+# would be the same fault again; each is run here.
+
+
+def _readers(tmp_path: Path):
+    import subprocess
+    import sys
+
+    from c4py import Workspace, pool, reconcile, verify_tree
+    from c4py.store import FSStore
+
+    store = FSStore(tmp_path / "store")
+    target = tmp_path / "target"
+    target.mkdir(exist_ok=True)
+
+    def cli_diff(p: Path) -> None:
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+        r = subprocess.run(
+            [sys.executable, "-m", "c4py", "diff", str(p), str(p)],
+            capture_output=True, text=True, env=env,
+        )
+        if r.returncode != 0:
+            raise ValueError(r.stderr)
+
+    return {
+        "reconcile(path)": lambda p: reconcile(str(p), target, store=store),
+        "Workspace.checkout(path)": lambda p: Workspace(target, store=store).checkout(str(p)),
+        "verify_tree(path)": lambda p: verify_tree(str(p), target),
+        "pool(path)": lambda p: pool(str(p), tmp_path / "bundle", store=store),
+        "python -m c4py diff": cli_diff,
+    }
+
+
+READER_NAMES = [
+    "reconcile(path)", "Workspace.checkout(path)", "verify_tree(path)",
+    "pool(path)", "python -m c4py diff",
+]
+
+
+@pytest.mark.parametrize("reader", READER_NAMES)
+@pytest.mark.parametrize("form", ["CRLF", "a line holding only CR", "CR on the last line only"])
+def test_every_reader_by_path_refuses_cr(
+    tmp_path: Path, texts: dict[str, str], reader: str, form: str
+) -> None:
+    data, line = _forms(texts["whole"])[form]
+    path = tmp_path / "cr.c4m"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match=rf"line {line}: CR \(0x0D\) not allowed"):
+        _readers(tmp_path)[reader](path)
+
+
+def test_a_workspace_never_takes_a_persisted_c4m_holding_cr(
+    tmp_path: Path, texts: dict[str, str]
+) -> None:
+    """Workspace reads its persisted c4m when it opens, and (as for any file
+    it can't read) keeps no checked-out c4m rather than raising."""
+    from c4py import Workspace
+    from c4py.store import FSStore
+
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    (ws_dir / ".c4-workspace-manifest.c4m").write_bytes(_forms(texts["whole"])["CRLF"][0])
+    assert Workspace(ws_dir, store=FSStore(tmp_path / "store")).current is None
