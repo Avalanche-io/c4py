@@ -30,7 +30,7 @@ from pathlib import Path
 from .decoder import load
 from .entry import Entry, is_null_timestamp
 from .id import C4ID, identify, identify_file
-from .manifest import _EMPTY_LISTING_ID, Manifest
+from .manifest import Manifest, _by_reference
 from .store import Store, _configured_store
 
 
@@ -360,24 +360,11 @@ def _refuse_incomplete(manifest: Manifest, plan: ReconcilePlan, *, missing_conte
             f"unresolved external base {manifest.base}: this c4m is a patch over "
             "a base c4py reads from no store"
         )
-    entries = manifest.entries
-    folded: list[str] = []
-    by_reference: list[str] = []
-    for i, (path, entry) in enumerate(manifest._flat_entries()):
-        if entry.is_sequence:
-            folded.append(path)
-            continue
-        if not entry.is_dir():
-            continue
-        listed = i + 1 < len(entries) and entries[i + 1].depth > entry.depth
-        if listed:
-            continue
-        if entry.c4id is not None and str(entry.c4id) == _EMPTY_LISTING_ID:
-            continue  # written as empty
-        if entry.c4id is None and entry.size == 0:
-            continue  # observed empty, no ID computed
-        ident = str(entry.c4id) if entry.c4id is not None else "no C4 ID, size unknown"
-        by_reference.append(f"  {path}: {ident}")
+    folded = [p for p, e in manifest._flat_entries() if e.is_sequence]
+    by_reference = [
+        f"  {path}: {c4id if c4id is not None else 'no C4 ID, size unknown'}"
+        for path, c4id in _by_reference(manifest).items()
+    ]
     files = {p for p, e in manifest._flat_entries() if not e.is_dir()}
     both = sorted(p for p, e in manifest._flat_entries() if e.is_dir() and p in files)
     if both:

@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 
 from .entry import Entry
 from .id import C4ID
-from .manifest import Manifest, _derive_dirs, _refuse_fragment, range_data_for
+from .manifest import Manifest, _by_reference, _derive_dirs, _refuse_fragment, range_data_for
 
 
 @dataclass
@@ -177,6 +177,41 @@ def diff(a: Manifest, b: Manifest) -> DiffResult:
     return result
 
 
+def _refuse_blind(old: Manifest, new: Manifest) -> None:
+    """Refuse to write a patch that would have to look inside a folder
+    carried by reference (a folder line with no children listed).
+
+    patch_diff compares the children of a folder both sides hold, and c4py
+    reads no store for listings, so a folder either side carries by
+    reference would be compared as if it were empty. Through 1.0.27 it
+    was: given A in one-level form (its subfolder by reference) and
+    B whole, the patch restated the subfolder's unchanged file, which reads
+    as its removal, and A plus that patch was neither A nor B; given A whole
+    and its own one-level form, the patch between two descriptions of one
+    tree removed a file. Refused, naming each folder, when both sides hold
+    the folder and they are not the same line by reference (same C4 ID). A
+    folder only one side holds is added or removed whole, by its line, and
+    needs no look inside.
+    """
+    old_ref, new_ref = _by_reference(old), _by_reference(new)
+    old_dirs = {p for p, e in old._flat_entries() if e.is_dir()}
+    new_dirs = {p for p, e in new._flat_entries() if e.is_dir()}
+    blind = []
+    for path in sorted((set(old_ref) | set(new_ref)) & old_dirs & new_dirs):
+        a, b = old_ref.get(path, False), new_ref.get(path, False)
+        if a is not False and b is not False and a is not None and a == b:
+            continue  # the same folder by reference on both sides
+        c4id = a if a is not False else b
+        blind.append(f"  {path}/: {c4id if c4id is not None else 'no C4 ID, size unknown'}")
+    if blind:
+        raise ValueError(
+            f"patch_diff can't look inside {len(blind)} folder"
+            f"{'' if len(blind) == 1 else 's'} carried by reference (no children "
+            "listed), and c4py reads no store for listings; give both sides "
+            "with their children listed:\n" + "\n".join(blind)
+        )
+
+
 def patch_diff(old: Manifest, new: Manifest) -> str:
     """Produce a c4m patch from old to new.
 
@@ -217,10 +252,15 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
             elsewhere, not a tree; apply it to the state it names first
             (``apply_patch``). Through the 1.0.28 gate a fragment was taken
             for the tree of its section alone: ``patch_diff(A, fragment)``
-            wrote a patch removing every file only the base held.
+            wrote a patch removing every file only the base held. Also
+            raised, naming each, for a folder both sides hold that either
+            carries by reference (no children listed), unless both carry it
+            by the same C4 ID: c4py reads no store for listings and can't
+            look inside it.
     """
     _refuse_fragment(old, "patch_diff")
     _refuse_fragment(new, "patch_diff")
+    _refuse_blind(old, new)
     old_id = old.compute_c4id()
 
     old_map = _entry_paths(old.entries)

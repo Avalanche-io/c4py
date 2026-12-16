@@ -396,6 +396,30 @@ class Manifest:
 
 # The clock filter reads, once per call, for the time of the folders it
 # changes. Tests set it.
+def _by_reference(m: Manifest) -> dict[str, C4ID | None]:
+    """The folders *m* carries by reference, path -> stated C4 ID.
+
+    A folder line with no children listed under it is carried by reference
+    when its contents are unknown here: it has a C4 ID other than the empty
+    listing's (its listing lives under that ID, in a store c4py doesn't
+    read), or no ID and a size other than 0 (nobody listed it). A folder
+    written as empty (the empty listing's ID, or no ID and size 0) is not.
+    """
+    out: dict[str, C4ID | None] = {}
+    entries = m.entries
+    for i, (path, entry) in enumerate(m._flat_entries()):
+        if not entry.is_dir() or entry.is_sequence:
+            continue
+        if i + 1 < len(entries) and entries[i + 1].depth > entry.depth:
+            continue  # its children are listed
+        if entry.c4id is not None and str(entry.c4id) == _EMPTY_LISTING_ID:
+            continue  # written as empty
+        if entry.c4id is None and entry.size == 0:
+            continue  # observed empty, no ID computed
+        out[path] = entry.c4id
+    return out
+
+
 def _refuse_fragment(m: Manifest, what: str) -> None:
     """Refuse a fragment, naming its base.
 
