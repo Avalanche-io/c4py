@@ -126,11 +126,12 @@ def reconcile(
     # (see _lost and _keep).
     lost = [] if without_keeping else _lost(manifest, plan, directory, disk)
     if lost and store is None:
+        them = "it" if len(lost) == 1 else "them"
         raise ValueError(
-            f"nothing was written or removed: {_count(lost)} would be removed or "
-            f"overwritten, and no store is given to keep "
-            f"{'it' if len(lost) == 1 else 'them'}: {_names(lost)}; pass a store "
-            "to keep them, or without_keeping=True to go on without keeping them"
+            f"the bytes of {_count(lost)} would be lost ({_names(lost)}): removed or "
+            "written over, with no copy left in the result, and no store is given "
+            f"to keep {them}; nothing was changed. Pass a store to keep {them}, or "
+            f"without_keeping=True to go on without keeping {them}"
         )
 
     # Files with a null C4 ID name no content: left as they are, none

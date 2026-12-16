@@ -73,7 +73,12 @@ def test_removal_with_no_store_is_refused(tmp_path):
     before = _snapshot(folder)
     with pytest.raises(ValueError) as exc:
         reconcile(target, folder)
-    assert "extra" in str(exc.value) and "without_keeping=True" in str(exc.value)
+    assert str(exc.value) == (
+        "the bytes of 1 file would be lost (extra): removed or written over, with no "
+        "copy left in the result, and no store is given to keep it; nothing was "
+        "changed. Pass a store to keep it, or without_keeping=True to go on without "
+        "keeping it"
+    )
     assert _snapshot(folder) == before
 
 
@@ -85,7 +90,7 @@ def test_overwrite_with_no_store_is_refused(tmp_path):
     before = _snapshot(folder)
     with pytest.raises(ValueError) as exc:
         reconcile(target, folder)
-    assert ": b;" in str(exc.value)
+    assert str(exc.value).startswith("the bytes of 1 file would be lost (b): ")
     assert _snapshot(folder) == before
 
 
@@ -103,7 +108,9 @@ def test_refusal_names_the_first_few_then_a_count(tmp_path):
     with pytest.raises(ValueError) as exc:
         reconcile(target, folder)
     text = str(exc.value)
-    assert "7 files" in text and "and 2 more" in text
+    assert text.startswith("the bytes of 7 files would be lost (")
+    assert "and 2 more): removed or written over" in text
+    assert "no store is given to keep them; nothing was changed." in text
     assert sum(name in text for name in extras) == 5
 
 
