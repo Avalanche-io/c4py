@@ -88,7 +88,7 @@ class Manifest:
 
         Raises:
             ValueError: this manifest is a fragment (its ``base`` is set),
-                naming the base. Through the 1.0.28 gate the result dropped
+                naming the base. Through 1.0.27 the result dropped
                 the base and read as the section alone, a whole tree.
         """
         from copy import deepcopy
@@ -427,7 +427,7 @@ def _refuse_fragment(m: Manifest, what: str) -> None:
     kept elsewhere. It describes no tree by itself, so a function that would
     build a new Manifest from it, or compare it as a tree, refuses it rather
     than take the patch for the whole tree. ``apply_patch(base, fragment)``
-    onto the state it names makes it whole. Through the 1.0.28 gate,
+    onto the state it names makes it whole. Through 1.0.27,
     ``filter``, ``merge`` and ``patch_diff`` dropped the base, and the result
     read as the section alone.
     """

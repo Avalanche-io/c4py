@@ -17,7 +17,7 @@ as whole, or apply one to a state other than the one it names:
 - ``apply_patch(X, D)`` refuses a fragment ``X``, and a fragment ``D``
   unless ``X``'s C4 ID is the base ``D`` names (that is ``D`` made whole).
 
-Through 1.0.28's gate (2900929) each of the first three dropped the base:
+Through 1.0.27 each of the first three dropped the base:
 the result read as the section alone, and ``reconcile`` made a folder that
 section, removing every file the base held and the patch didn't restate.
 

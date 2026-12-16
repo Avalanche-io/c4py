@@ -250,7 +250,7 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
         ValueError: either manifest is a fragment (its ``base`` is set),
             naming the base. A fragment is a patch over a base kept
             elsewhere, not a tree; apply it to the state it names first
-            (``apply_patch``). Through the 1.0.28 gate a fragment was taken
+            (``apply_patch``). Through 1.0.27 a fragment was taken
             for the tree of its section alone: ``patch_diff(A, fragment)``
             wrote a patch removing every file only the base held. Also
             raised, naming each, for a folder both sides hold that either
@@ -438,8 +438,8 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
         ValueError: ``base`` is a fragment (its ``base`` is set); or the
             patch is a fragment, given as a Manifest, that names a state
             other than ``base``'s C4 ID. Both are named. A fragment applied
-            onto the state it names is that fragment made whole. Through the
-            1.0.28 gate the named state was never checked, so a patch made
+            onto the state it names is that fragment made whole. Through
+            1.0.27 the named state was never checked, so a patch made
             for one tree was applied to another, an empty one included.
     """
     _refuse_fragment(base, "apply_patch")
@@ -486,7 +486,7 @@ def resolve_chain(manifest: Manifest) -> Manifest:
     Raises:
         ValueError: the manifest is a fragment (its ``base`` is set), naming
             the base: c4py reads no store for it, so it can't resolve the
-            chain. Through the 1.0.28 gate the fragment was returned as if
+            chain. Through 1.0.27 the fragment was returned as if
             resolved.
     """
     _refuse_fragment(manifest, "resolve_chain")
@@ -518,7 +518,7 @@ def log_chain(manifest: Manifest) -> list[PatchInfo]:
 
     Raises:
         ValueError: the manifest is a fragment (its ``base`` is set), naming
-            the base. Through the 1.0.28 gate its section was listed as the
+            the base. Through 1.0.27 its section was listed as the
             first version, with the C4 ID of the section alone.
     """
     _refuse_fragment(manifest, "log_chain")
@@ -787,7 +787,7 @@ def merge(
 
     Raises:
         ValueError: any of the three is a fragment (its ``base`` is set),
-            naming the base. Through the 1.0.28 gate a fragment was merged
+            naming the base. Through 1.0.27 a fragment was merged
             as the tree of its section alone, and the result read as whole.
     """
     for m in (base, local, remote):

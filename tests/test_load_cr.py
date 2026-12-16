@@ -1,7 +1,7 @@
 """load(PATH) refuses a c4m holding CR, as loads() and the c4 CLI do.
 
 A c4m is LF-only: the c4 CLI refuses any CR ("line N: CR (0x0D) not
-allowed"), and loads() always has. Through the 1.0.28 gate load(path) read
+allowed"), and loads() always has. Through 1.0.27 load(path) read
 the file in universal-newline mode, which turned CRLF into LF before the
 decoder saw it, so every CRLF file, and one with a line holding only CR,
 was read. dump(path) wrote in text mode, which writes CRLF on Windows.

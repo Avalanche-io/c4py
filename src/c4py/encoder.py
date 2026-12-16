@@ -89,7 +89,7 @@ def dumps(manifest: Manifest, *, pretty: bool = False) -> str:
 
     # A fragment (a patch over a base kept elsewhere) is written as one: its
     # base's bare C4 ID first, so it reads back as the same fragment. Through
-    # the 1.0.28 gate the base line was dropped, and the text read back as
+    # 1.0.27 the base line was dropped, and the text read back as
     # the section alone, a whole tree that reconcile then applied.
     head = f"{m.base}\n" if m.base is not None else ""
 

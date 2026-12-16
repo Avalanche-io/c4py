@@ -79,7 +79,7 @@ def validate(manifest: Manifest) -> ValidationResult:
     - Not a fragment: a Manifest whose ``base`` is set is a patch over a
       base kept elsewhere, not a tree. Its lines are still checked, and one
       top-level error says "fragment", naming the base, so it is never
-      reported valid. Through the 1.0.28 gate a fragment was reported valid.
+      reported valid. Through 1.0.27 a fragment was reported valid.
     """
     result = ValidationResult()
 
