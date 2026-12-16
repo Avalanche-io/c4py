@@ -398,15 +398,50 @@ def _configured_store() -> FSStore | None:
 
 
 def _read_config_store() -> str | None:
-    """Read the store path from ~/.c4/config."""
+    """The store path ~/.c4/config names, or None when it names none.
+
+    Read as the c4 CLI reads it: a line is ``store = VALUE`` or ``store
+    VALUE``; blank and ``#`` lines are skipped. A store is an absolute path,
+    a path under ``~/`` (``~`` alone is the home folder) or an ``s3://``
+    address; any other value raises, naming the rule, and so do several
+    store lines (the CLI opens them as one store made of several; c4py opens
+    one) and an S3 address (c4py has no S3 store). Through 1.0.27 a relative
+    value was opened relative to wherever the program ran, an ``s3://``
+    address as a local folder, the first of several lines silently, and a
+    ``store VALUE`` line not at all.
+    """
     try:
-        for line in CONFIG_FILE.read_text().splitlines():
-            line = line.strip()
-            if line.startswith("store") and len(line) > 5 and line[5] in ("=", " ", "\t"):
-                _, _, value = line.partition("=")
-                value = value.strip()
-                if value:
-                    return os.path.expanduser(value)
+        text = CONFIG_FILE.read_text()
     except (OSError, ValueError):
-        pass
-    return None
+        return None
+    values: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        cut = line.find("=")
+        if cut < 0:
+            cut = line.find(" ")
+        if cut < 0:
+            continue
+        key, value = line[:cut].strip(), line[cut + 1:].strip()
+        if key == "store" and value:
+            values.append(value)
+    if not values:
+        return None
+    if len(values) > 1:
+        raise ValueError(
+            f"c4py opens one store; {CONFIG_FILE} names several ({', '.join(values)}): "
+            "keep one store line, or call open_store(path)"
+        )
+    value = values[0]
+    if value.startswith("s3://"):
+        raise NotImplementedError(f"S3 store not yet implemented in c4py ({CONFIG_FILE}: {value})")
+    if value == "~" or value.startswith("~/"):
+        return os.path.expanduser(value)
+    if not os.path.isabs(value):
+        raise ValueError(
+            f"{CONFIG_FILE} names the store {value!r}: a store in the config file is an "
+            "absolute path, a path under ~/, or an s3:// address"
+        )
+    return value
