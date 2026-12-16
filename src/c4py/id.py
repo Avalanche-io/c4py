@@ -206,7 +206,7 @@ def verify(path: str | os.PathLike[str], expected: C4ID) -> bool:
     return identify_file(path) == expected
 
 
-def parse(s: str | bytes) -> C4ID:
+def parse(s: str) -> C4ID:
     """Parse a C4 ID into a C4ID, strictly.
 
     A C4 ID is exactly 90 bytes: "c4", then 88 base-58 digits, left-padded
@@ -214,11 +214,17 @@ def parse(s: str | bytes) -> C4ID:
     else is not a C4 ID and is refused, never truncated or wrapped. The
     checks are made in this order, and the ValueError names the first that
     fails: ``length``, ``prefix``, ``character N`` (the first byte, 0-based,
-    outside the base-58 alphabet), ``range``. A str is measured as its UTF-8
-    bytes. This is c4py's one ID parser: the decoder, the validator, the
+    outside the base-58 alphabet), ``range``. The text is measured as its
+    UTF-8 bytes. ``s`` is a str; bytes are refused with a ValueError (decode
+    them first). This is c4py's one ID parser: the decoder, the validator, the
     store and the CLI all read ID text through it (the shared parse vector,
     tests/vectors/id-parse-vector).
     """
+    if not isinstance(s, str):
+        raise ValueError(
+            "not a C4 ID: parse takes the ID as text (str), "
+            f"not {type(s).__name__}; decode it first"
+        )
     return C4ID(_parse_to_digest(s))
 
 

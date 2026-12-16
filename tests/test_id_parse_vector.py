@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from c4py import parse
+from c4py.id import C4ID, _parse_to_digest
 
 VECTOR = Path(__file__).parent / "vectors" / "id-parse-vector" / "cases.tsv"
 
@@ -52,12 +53,16 @@ def _inputs(raw: bytes) -> list[str | bytes]:
 @pytest.mark.parametrize("raw,want", CASES, ids=[f"{i}:{w[:16]}" for i, (_, w) in enumerate(CASES)])
 def test_every_case(raw: bytes, want: str) -> None:
     for given in _inputs(raw):
+        # The public parse takes text; the bytes form goes through the one
+        # parser's internal entry, so the six cases that are not UTF-8 are
+        # checked byte for byte too.
+        read = parse if isinstance(given, str) else (lambda b: C4ID(_parse_to_digest(b)))
         if want.startswith("ok "):
-            assert parse(given).digest.hex() == want[3:]
+            assert read(given).digest.hex() == want[3:]
             continue
         kind = want[len("refuse "):]
         with pytest.raises(ValueError) as exc:
-            parse(given)
+            read(given)
         assert f"not a C4 ID: {kind}:" in str(exc.value), (given, str(exc.value))
 
 
@@ -119,3 +124,12 @@ def test_the_largest_c4_id_is_the_encoders_and_the_range_edge() -> None:
     assert parse(top).digest == b"\xff" * 64
     with pytest.raises(ValueError, match="not a C4 ID: range:"):
         parse(top[:-1] + "R")  # the last digit raised by one: 2^512
+
+
+def test_parse_refuses_bytes_naming_why() -> None:
+    # parse takes the ID as text. Bytes were refused in 1.0.27 too, but only
+    # by accident (the text "b'c4…'" failed the prefix check); now the
+    # refusal says what to do.
+    good = str(parse("c4" + "1" * 88))
+    with pytest.raises(ValueError, match="parse takes the ID as text"):
+        parse(good.encode())  # type: ignore[arg-type]
