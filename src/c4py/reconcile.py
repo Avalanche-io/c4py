@@ -208,9 +208,7 @@ def _keep(lost: list[tuple[str, C4ID | None]], directory: Path, store: Store) ->
         try:
             if not store.has(c4id):
                 with open(directory / rel, "rb") as f:
-                    put = store.put(f)
-                if put != c4id:
-                    raise OSError(f"the store kept {put}, not {c4id}")
+                    store.put(f)
             reader = store.get(c4id)
             try:
                 back = identify(reader)

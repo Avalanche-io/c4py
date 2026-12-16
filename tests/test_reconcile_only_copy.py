@@ -265,3 +265,12 @@ def test_nothing_lost_proceeds(tmp_path, shape, with_store):
     assert not getattr(result, "errors", []), result
     assert _snapshot(folder) == end
     assert sorted(os.listdir(folder)) == sorted(end)  # nothing left behind
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a symbolic link")
+def test_removing_a_link_loses_no_bytes(tmp_path):
+    target = _target(tmp_path, {"a": b"same\n"})
+    folder = _tree(tmp_path / "work", {"a": b"same\n"})
+    (folder / "link").symlink_to("a")
+    reconcile(target, folder)
+    assert sorted(os.listdir(folder)) == ["a"]
