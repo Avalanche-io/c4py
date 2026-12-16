@@ -14,6 +14,7 @@ only the first form.
 
 from __future__ import annotations
 
+import getpass
 from pathlib import Path
 
 import pytest
@@ -81,3 +82,40 @@ def test_several_store_lines_are_refused_naming_them(config, tmp_path: Path) -> 
 def test_store_value_without_equals_is_read(config, tmp_path: Path) -> None:
     config(f"# comment\n\nstore {tmp_path / 'sp'}\n")
     assert open_store().root == tmp_path / "sp"
+
+
+_USER = getpass.getuser()  # a user that exists, so `~user/…` could expand
+
+
+@pytest.mark.parametrize(
+    "value,under",
+    [("~", ""), ("~/e", "e"), (f"~{_USER}/e", None), ("rel/e", None)],
+)
+def test_c4_store_home_forms_and_other_values_as_given(
+    config, monkeypatch: pytest.MonkeyPatch, value: str, under: str | None
+) -> None:
+    """In C4_STORE, as in core: `~` and `~/…` are the home folder, anything
+    else is left as given (`~user/…` is not expanded). Through 1.0.27 c4py
+    expanded `~user/…` too."""
+    home = config("")
+    monkeypatch.setenv("C4_STORE", value)
+    want = (home / under if under else home) if under is not None else Path(value)
+    assert open_store().root == want
+
+
+def test_the_displaced_config_is_read_when_the_config_does_not_exist(
+    config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When ~/.c4/config does not exist, ~/.c4/co/config is read under the
+    same rules, as core and c4ts read it (a store rooted at ~/.c4 once filed
+    the config there). When both exist, ~/.c4/config is read."""
+    c4dir = tmp_path / "c4dir"
+    (c4dir / "co").mkdir(parents=True)
+    monkeypatch.setattr("c4py.store.CONFIG_FILE", c4dir / "config")
+    (c4dir / "co" / "config").write_text(f"store = {tmp_path / 'displaced'}\n")
+    assert open_store().root == tmp_path / "displaced"
+    (c4dir / "co" / "config").write_text("store = rel/x\n")
+    with pytest.raises(ValueError, match="a store in the config file is"):
+        open_store()
+    (c4dir / "config").write_text(f"store = {tmp_path / 'root'}\n")
+    assert open_store().root == tmp_path / "root"

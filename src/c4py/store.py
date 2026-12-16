@@ -386,15 +386,33 @@ def _configured_store() -> FSStore | None:
             )
         if env_store.startswith("s3://"):
             raise NotImplementedError("S3 store not yet implemented in c4py")
-        return FSStore(Path(os.path.expanduser(env_store)))
+        # As core reads it: `~` and `~/…` are the home folder, anything else
+        # is taken as given (`~user/…` is not expanded; through 1.0.27 c4py
+        # expanded it).
+        if env_store == "~" or env_store.startswith("~/"):
+            return FSStore(Path(os.path.expanduser(env_store)))
+        return FSStore(Path(env_store))
 
     # Check config file
-    if CONFIG_FILE.exists():
+    if _config_read_path().exists():
         store_path = _read_config_store()
         if store_path:
             return FSStore(Path(store_path))
 
     return None
+
+
+def _config_read_path() -> Path:
+    """The config file the readers read, as core's configReadPath: ~/.c4/config,
+    or, when that does not exist, a regular file ~/.c4/co/config (a store
+    rooted at ~/.c4 once filed the config there). Through 1.0.27 c4py never
+    read co/config."""
+    if CONFIG_FILE.exists():
+        return CONFIG_FILE
+    displaced = CONFIG_FILE.parent / "co" / "config"
+    if displaced.is_file():
+        return displaced
+    return CONFIG_FILE
 
 
 def _read_config_store() -> str | None:
@@ -410,8 +428,9 @@ def _read_config_store() -> str | None:
     address as a local folder, the first of several lines silently, and a
     ``store VALUE`` line not at all.
     """
+    config_file = _config_read_path()
     try:
-        text = CONFIG_FILE.read_text()
+        text = config_file.read_text()
     except (OSError, ValueError):
         return None
     values: list[str] = []
@@ -431,17 +450,17 @@ def _read_config_store() -> str | None:
         return None
     if len(values) > 1:
         raise ValueError(
-            f"c4py opens one store; {CONFIG_FILE} names several ({', '.join(values)}): "
+            f"c4py opens one store; {config_file} names several ({', '.join(values)}): "
             "keep one store line, or call open_store(path)"
         )
     value = values[0]
     if value.startswith("s3://"):
-        raise NotImplementedError(f"S3 store not yet implemented in c4py ({CONFIG_FILE}: {value})")
+        raise NotImplementedError(f"S3 store not yet implemented in c4py ({config_file}: {value})")
     if value == "~" or value.startswith("~/"):
         return os.path.expanduser(value)
     if not os.path.isabs(value):
         raise ValueError(
-            f"{CONFIG_FILE} names the store {value!r}: a store in the config file is an "
+            f"{config_file} names the store {value!r}: a store in the config file is an "
             "absolute path, a path under ~/, or an s3:// address"
         )
     return value
