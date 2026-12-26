@@ -472,6 +472,20 @@ def _apply_patch_tree(base: _PatchNode, patch: _PatchNode, folder: str = "") -> 
                 and str(was.c4id) != _EMPTY_LISTING_ID):
             raise _cant_look_inside("apply_patch", {folder + name: was.c4id})
 
+        # Another C4 ID with nothing listed under it, where the base lists
+        # the folder's children: kept, they would sit under a line naming
+        # others, and the patch doesn't say whether they are to go.
+        if (b_node.children and not p_node.children
+                and was is not None and was.is_dir()
+                and p_node.entry is not None and p_node.entry.is_dir()
+                and not _null_id(was) and not _null_id(p_node.entry)
+                and was.c4id != p_node.entry.c4id):
+            raise ValueError(
+                f"the folder {folder + name} is restated by the C4 ID {p_node.entry.c4id} "
+                "with nothing listed under it, where the state lists the children of "
+                f"{was.c4id}, so the patch is refused; list the children that change"
+            )
+
         # Clobber — replace entry
         b_node.entry = p_node.entry
 
@@ -598,6 +612,11 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
             Also raised, naming the folder and both sizes and C4 IDs, for a
             folder line that is not the folder it lists (above). Through
             1.0.28 such a patch was applied, its line kept as stated.
+            Also raised, naming the folder and both C4 IDs, for a folder
+            ``base`` lists children under that the patch restates by another
+            C4 ID with nothing listed under it: which children it means is
+            not here. Through 1.0.28 the old children were kept under the
+            new C4 ID.
     """
     _refuse_fragment(base, "apply_patch")
     if isinstance(patch_entries, Manifest) and patch_entries.base is not None:

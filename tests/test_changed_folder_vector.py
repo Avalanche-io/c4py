@@ -11,6 +11,7 @@ Through 1.0.28 such a patch was applied, and the wrong line kept.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
@@ -99,6 +100,26 @@ def test_apply_patch_refuses_a_wrong_line_and_names_both_values(field, form):
         f"what it holds after the patch gives size {size} and C4 ID {c4id}: "
     )
     assert dumps(old) == before
+
+
+@pytest.mark.parametrize("folder", ["d/", "d/x/"])
+@pytest.mark.parametrize("data", [b"another folder", b""])
+def test_another_c4_id_with_nothing_listed_under_it_is_refused(folder, data):
+    """The base lists the folder's children, and the patch gives the folder
+    another C4 ID, the empty listing's included, and lists nothing. Through
+    1.0.28 the old children were kept under the new C4 ID."""
+    old = _tree(("d/a.txt", "d/x/a.txt"), 6)
+    names = [n + "/" for n in folder.rstrip("/").split("/")]
+    lines = [deepcopy(next(e for e in old.entries if e.name == n)) for n in names]
+    was, lines[-1].c4id = lines[-1].c4id, identify_bytes(data)
+    chain = f"{dumps(old)}{old.compute_c4id()}\n{dumps(Manifest(entries=lines))}"
+    for run in (lambda: apply_patch(old, lines), lambda: loads(chain)):
+        with pytest.raises(ValueError, match=f"^the folder {folder} is restated by") as exc:
+            run()
+        assert str(lines[-1].c4id) in str(exc.value) and str(was) in str(exc.value)
+    # A null C4 ID names no other folder: the line changes, the children stay.
+    lines[-1].c4id = None
+    assert len(apply_patch(old, lines)) == len(old)
 
 
 def test_a_null_size_or_c4_id_is_not_checked_and_is_kept():
