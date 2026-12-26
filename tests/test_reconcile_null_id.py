@@ -204,3 +204,17 @@ def test_no_null_ids_no_warning(tmp_path):
         result = reconcile(manifest, work, store=store)
     assert [w for w in record if issubclass(w.category, UserWarning)] == []
     assert result.skipped == 0
+
+
+# HELD: the paths in the result as well as the warning. A new public name
+# on a patch line waits for the maintainer.
+def test_the_result_and_the_plan_name_the_skipped_paths(tmp_path):
+    manifest, work, store = _setup(tmp_path)
+    (work / "top.txt").unlink()
+    with pytest.warns(UserWarning):
+        plan = reconcile(manifest, work, store=store, dry_run=True)
+    assert plan.skipped == sorted(FILES)
+    with pytest.warns(UserWarning):
+        result = reconcile(manifest, work, store=store)
+    assert result.skipped_paths == sorted(FILES)
+    assert result.skipped == len(result.skipped_paths)
