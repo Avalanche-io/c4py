@@ -28,11 +28,11 @@ Reference: github.com/Avalanche-io/c4/c4m/operations.go
 from __future__ import annotations
 
 from collections.abc import Callable
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .entry import Entry
+from .entry import NULL_SIZE, Entry, format_size
 from .id import C4ID
 from .manifest import (
     _EMPTY_LISTING_ID,
@@ -42,6 +42,7 @@ from .manifest import (
     _derive_dirs,
     _get_directory_children,
     _one_line_folders,
+    _propagate_metadata,
     _refuse_fragment,
     range_data_for,
 )
@@ -375,13 +376,16 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
 # ---------------------------------------------------------------------------
 
 class _PatchNode:
-    """Tree node for patch application."""
+    """Tree node for patch application. ``restated`` marks a folder whose
+    line the patch adds or changes, with a C4 ID and children under it: the
+    line is checked once the patch is applied (_check_restated)."""
 
-    __slots__ = ("entry", "children")
+    __slots__ = ("entry", "children", "restated")
 
     def __init__(self, entry: Entry | None = None) -> None:
         self.entry = entry
         self.children: dict[str, _PatchNode] = {}
+        self.restated = False
 
 
 def _build_patch_tree(entries: list[Entry]) -> _PatchNode:
@@ -415,6 +419,7 @@ def _apply_patch_tree(base: _PatchNode, patch: _PatchNode, folder: str = "") -> 
         if b_node is None:
             # Addition — graft entire subtree
             base.children[name] = p_node
+            _mark_restated(p_node)
             continue
 
         # Check if exact match (removal). A restatement that declares
@@ -446,18 +451,76 @@ def _apply_patch_tree(base: _PatchNode, patch: _PatchNode, folder: str = "") -> 
         # For directories, recurse to apply child-level changes
         if (b_node.entry is not None and b_node.entry.is_dir()
                 and p_node.entry is not None and p_node.entry.is_dir()):
+            # A line restated byte for byte is context for what is listed
+            # under it, and stands as stated (deepen vector). A changed one
+            # states new values, which are checked.
+            if (p_node.children and was is not None and not _null_id(p_node.entry)
+                    and not _entries_identical(was, p_node.entry)):
+                b_node.restated = True
             _apply_patch_tree(b_node, p_node, folder + name)
 
 
-def _flatten_patch_tree(node: _PatchNode, depth: int, result: list[Entry]) -> None:
-    """Convert a tree back to a flat entry list."""
+def _null_id(e: Entry) -> bool:
+    return e.c4id is None or e.c4id.is_nil()
+
+
+def _mark_restated(node: _PatchNode) -> None:
+    """Mark every folder of an added subtree that lists children under a
+    C4 ID."""
+    if node.entry is None or not node.entry.is_dir() or not node.children:
+        return
+    node.restated = not _null_id(node.entry)
+    for child in node.children.values():
+        _mark_restated(child)
+
+
+def _check_restated(m: Manifest, restated: set[int]) -> None:
+    """Refuse a folder of *m*, among those whose id() is in ``restated``,
+    whose stated C4 ID is not that of its one-level listing in *m*, or whose
+    stated size, when not null, is not the one its contents in *m* give.
+    Nothing in *m* is changed: the line and what is listed disagree about
+    what the folder is, and the patch doesn't say which is right. As the Go
+    reference's checkRestated.
+    """
+    if not restated:
+        return
+    for i, (path, folder) in enumerate(m._flat_entries()):
+        if id(folder) not in restated:
+            continue
+        end = i + 1
+        while end < len(m.entries) and m.entries[end].depth > folder.depth:
+            end += 1
+        under = m.entries[i + 1:end]
+        found_id = _listing_id([e for e in under if e.depth == folder.depth + 1])
+        found_size = folder.size
+        if folder.size >= 0:
+            tree = [copy(e) for e in (folder, *under)]
+            tree[0].size = NULL_SIZE
+            _propagate_metadata(tree)
+            found_size = tree[0].size
+        if found_id != folder.c4id or found_size != folder.size:
+            raise ValueError(
+                f"the folder {path}/ states size {format_size(folder.size)} and C4 ID "
+                f"{folder.c4id}; what it holds after the patch gives size "
+                f"{format_size(found_size)} and C4 ID {found_id}: its line is not the "
+                "folder it lists, so the patch is refused"
+            )
+
+
+def _flatten_patch_tree(
+    node: _PatchNode, depth: int, result: list[Entry], restated: set[int]
+) -> None:
+    """Convert a tree back to a flat entry list, adding the id() of each
+    restated folder's entry to ``restated``."""
     for child in node.children.values():
         if child.entry is not None:
             e = deepcopy(child.entry)
             e.depth = depth
             result.append(e)
+            if child.restated:
+                restated.add(id(e))
             if child.entry.is_dir():
-                _flatten_patch_tree(child, depth + 1, result)
+                _flatten_patch_tree(child, depth + 1, result, restated)
 
 
 def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manifest:
@@ -470,6 +533,11 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
       (entry unchanged; children applied recursively; erratum 2026-07-31)
     - Same path, different content -> modification (replace entry, recurse for dirs)
     - New path -> addition
+
+    A folder line the patch adds or changes, with a C4 ID and children under
+    it, must state the C4 ID of what the folder holds once the patch is
+    applied and, unless null, its size. Both are checked, and never derived
+    again to make them fit. A line restated byte for byte is not checked.
 
     The result carries the ID list (inline range data) of every range it
     holds, from the base or, when the patch is given as a Manifest, the
@@ -498,6 +566,9 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
             reference (its line and C4 ID, no children listed) that the
             patch changes something under. Through 1.0.28 the result held
             only what the patch named there.
+            Also raised, naming the folder and both sizes and C4 IDs, for a
+            folder line that is not the folder it lists (above). Through
+            1.0.28 such a patch was applied, its line kept as stated.
     """
     _refuse_fragment(base, "apply_patch")
     if isinstance(patch_entries, Manifest) and patch_entries.base is not None:
@@ -518,10 +589,12 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
     _apply_patch_tree(base_tree, patch_tree)
 
     entries: list[Entry] = []
-    _flatten_patch_tree(base_tree, 0, entries)
+    restated: set[int] = set()
+    _flatten_patch_tree(base_tree, 0, entries, restated)
 
     result = Manifest(entries=entries)
     result.sort_entries()
+    _check_restated(result, restated)
     result._range_data = range_data_for(result.entries, base._range_data, patch_range)
     return result
 
