@@ -1,7 +1,7 @@
 """A changeset, as ``c4 diff`` writes it, and the chain ``c4 diff >>`` makes.
 
 The shared changeset vector (c4 core ``c4m/testdata/changeset-vector/``,
-c4 #175), vendored byte for byte from c4 release/1.0.27 04a6517. Its MUST
+c4 #175), vendored byte for byte. Its MUST
 rules: every patch writer, given ``base.c4m`` and ``v2.c4m``, writes
 ``changeset.c4m`` byte for byte, and given ``v2.c4m`` and ``v3.c4m``,
 writes ``changeset-v3.c4m``; every chain reader resolves ``chain.c4m`` to
@@ -13,6 +13,11 @@ under it is deepened, never removed. Through 1.0.26 ``patch_diff`` restated
 the removed directory's file too, so its patch removed the file and kept the
 directory, empty.
 
+The meta case has folders with no C4 IDs, whose lines are the same in both
+states while something under them changed: each line comes before what
+changed under it. Through 1.0.28 ``patch_diff`` left them out, so ``sub/y``
+was listed under ``aa/``, the folder before it, and applied there.
+
 A patch section is canonical c4m text: "files before directories, then
 natural sort within each group" (SPECIFICATION.md). Through 2026-11-16
 c4py's ``patch_diff`` emitted its entries in sorted path order, so within
@@ -23,7 +28,10 @@ state, but the bytes, and so the changeset's C4 ID, were not core's.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+
+import pytest
 
 from c4py.decoder import load, loads
 from c4py.diff import apply_patch, patch_diff
@@ -108,6 +116,39 @@ def test_patch_diff_v3_appended_to_v2_removes_the_directory() -> None:
     resolved = loads(_text("v2.c4m") + patch_diff(v2, v3))
     assert "sub/deep/" not in [p for p, _ in resolved.flat_entries()]
     assert dumps(resolved) == _text("v3.c4m")
+
+
+def test_patch_diff_writes_changeset_meta_byte_for_byte() -> None:
+    """A folder's unchanged line comes before what changed under it."""
+    got = patch_diff(load(str(VECTOR / "meta.c4m")), load(str(VECTOR / "meta-v2.c4m")))
+    assert got == _text("changeset-meta.c4m")
+
+
+def test_chain_meta_resolves_to_meta_v2() -> None:
+    assert dumps(load(str(VECTOR / "chain-meta.c4m"))) == _text("meta-v2.c4m")
+
+
+def test_apply_changeset_meta_patch_to_meta_is_meta_v2() -> None:
+    patch = load(str(VECTOR / "changeset-meta.c4m"))
+    assert dumps(apply_patch(load(str(VECTOR / "meta.c4m")), patch)) == _text("meta-v2.c4m")
+
+
+# The README's round-trip table: each file, and what it re-encodes to.
+ROUND_TRIP = [
+    (name, name if to == "itself" else to.strip("`"))
+    for name, to in re.findall(
+        r"^\| `([^`]+)` +\| (itself|`[^`]+`) +\|$", _text("README.md"), re.MULTILINE
+    )
+]
+
+
+def test_the_round_trip_table_names_every_file() -> None:
+    assert sorted(n for n, _ in ROUND_TRIP) == sorted(p.name for p in VECTOR.glob("*.c4m"))
+
+
+@pytest.mark.parametrize("name,to", ROUND_TRIP)
+def test_round_trip(name: str, to: str) -> None:
+    assert dumps(load(str(VECTOR / name))) == _text(to)
 
 
 def test_a_removed_directory_hides_only_its_own_children(tmp_path) -> None:

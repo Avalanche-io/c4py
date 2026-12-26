@@ -267,6 +267,10 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
       deletion). To remove a directory, restate it alone with no children: a
       directory restated identically with children under it is deepened, not
       removed (erratum 2026-07-31).
+    - A directory whose own line is unchanged, with a change under it -> its
+      line, unchanged, then the changes. A directory with no C4 ID can have
+      one. Through 1.0.28 the line was left out, so what changed was written
+      under whichever directory came before it, and applied there.
 
     This output can be appended to old.c4m to create a version chain:
         c4 diff before.c4m after.c4m >> before.c4m
@@ -309,6 +313,22 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
     new_map = _entry_paths(new.entries)
 
     patch_entries: list[Entry] = []
+    emitted: set[str] = set()  # paths with a line in the patch
+
+    def emit(path: str, entry: Entry) -> None:
+        # Every folder above it has its line first. One not emitted yet is
+        # the same on both sides, or it would have been: its path sorts
+        # before those of what it holds.
+        at = path.find("/")
+        while 0 <= at < len(path) - 1:
+            folder = path[:at + 1]
+            if folder not in emitted:
+                emitted.add(folder)
+                patch_entries.append(new_map[folder])
+            at = path.find("/", at + 1)
+        emitted.add(path)
+        patch_entries.append(entry)
+
     removals: set[int] = set()  # id() of the removal lines emitted
     removed_dirs: list[str] = []  # removed directories, whose line alone removes them
 
@@ -321,7 +341,7 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
 
         if new_entry is not None and old_entry is None:
             # Addition — emit new entry
-            patch_entries.append(new_entry)
+            emit(path, new_entry)
         elif old_entry is not None and new_entry is None:
             # Removal — re-emit old entry (exact duplicate = removal). A
             # removed directory's line alone removes it and everything under
@@ -333,17 +353,18 @@ def patch_diff(old: Manifest, new: Manifest) -> str:
             # always seen first.
             if any(path.startswith(d) for d in removed_dirs):
                 continue
-            patch_entries.append(old_entry)
+            emit(path, old_entry)
             removals.add(id(old_entry))
             if path.endswith("/"):
                 removed_dirs.append(path)
         elif old_entry is not None and new_entry is not None:
             if _entries_identical(old_entry, new_entry):
-                # Identical — skip (no change)
+                # Identical — skip (no change; emit writes a folder's line
+                # when something under it changed)
                 continue
             else:
                 # Modification — emit new entry
-                patch_entries.append(new_entry)
+                emit(path, new_entry)
 
     # The patch section is canonical c4m text: files before directories,
     # then natural sort, within each directory (SPECIFICATION.md; the shared
@@ -389,7 +410,8 @@ class _PatchNode:
 
 
 def _build_patch_tree(entries: list[Entry]) -> _PatchNode:
-    """Build a tree from a flat entry list."""
+    """Build a tree from a flat entry list. An entry with no folder above it
+    at the depth before its own is refused, naming it."""
     root = _PatchNode()
     stack: list[_PatchNode] = [root]
 
@@ -397,6 +419,11 @@ def _build_patch_tree(entries: list[Entry]) -> _PatchNode:
         # Trim stack to correct depth
         if e.depth + 1 < len(stack):
             stack = stack[:e.depth + 1]
+        if not 0 <= e.depth < len(stack):
+            raise ValueError(
+                f"invalid entry: {e.name!r} at depth {e.depth} has no parent "
+                f"directory at depth {e.depth - 1}"
+            )
         parent = stack[e.depth]
 
         node = _PatchNode(entry=e)
@@ -562,6 +589,8 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
             onto the state it names is that fragment made whole. Through
             1.0.27 the named state was never checked, so a patch made
             for one tree was applied to another, an empty one included.
+            Also raised, naming it, for an entry of either with no folder
+            above it (through 1.0.28, an IndexError).
             Also raised, naming it, for a folder ``base`` carries by
             reference (its line and C4 ID, no children listed) that the
             patch changes something under. Through 1.0.28 the result held
