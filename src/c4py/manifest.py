@@ -8,6 +8,7 @@ Reference: github.com/Avalanche-io/c4/c4m/manifest.go
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from fnmatch import fnmatch
@@ -86,7 +87,16 @@ class Manifest:
         read back at other paths: under a file, under no folder, or, when a
         predicate kept a folder and a deeper file, under that folder.
 
+        A folder carried by reference (its line and C4 ID, no children
+        listed) keeps its line as stated when a pattern selects everything
+        in it ("*", "sub*", "sub/*"), and is refused when the selection may
+        reach inside it otherwise. A pattern reaches inside unless its text
+        before the first of ``*?[`` leads elsewhere; a callable always may.
+        Through 1.0.28 what such a folder holds was left out, silently.
+
         Raises:
+            ValueError: the selection may reach inside a folder carried by
+                reference, naming each: c4py reads no store for listings.
             ValueError: this manifest is a fragment (its ``base`` is set),
                 naming the base. Through 1.0.27 the result dropped
                 the base and read as the section alone, a whole tree.
@@ -95,11 +105,17 @@ class Manifest:
 
         _refuse_fragment(self, "filter")
         keep: Callable[[str, Entry], bool]
+        unseen = _one_line_folders(self)
+        whole: set[str] = set()  # folders by reference selected with all they hold
         if isinstance(pattern_or_func, str):
             pattern = pattern_or_func
-            keep = lambda path, entry: fnmatch(path, pattern)  # noqa: E731
+            whole = {p for p, _ in unseen if _selects_all_in(pattern, p)}
+            unseen = [(p, e) for p, e in unseen if p not in whole and _may_reach_in(pattern, p)]
+            keep = lambda path, entry: path in whole or fnmatch(path, pattern)  # noqa: E731
         else:
             keep = pattern_or_func
+        if unseen:
+            raise _cant_look_inside("filter", {p: e.c4id for p, e in unseen})
 
         flat = list(self._flat_entries())
         present: set[str] = set()
@@ -118,11 +134,11 @@ class Manifest:
         stated: dict[int, Entry] = {}  # result index of a folder -> its line here
         for path, entry in flat:
             if path in present:
-                if entry.is_dir():
+                if entry.is_dir() and path not in whole:
                     stated[len(kept)] = entry
                 kept.append(deepcopy(entry))
         result = Manifest(entries=kept)
-        _derive_dirs(kept, [(i, stated[i].c4id) for i in stated], now)
+        _derive_dirs(kept, [(i, stated[i].c4id) for i in stated], lambda i: now)
         # The ID lists of the ranges kept, as Go's FilterByPath keeps them;
         # through 2026-11-13 the filtered manifest carried none.
         result._range_data = range_data_for(kept, self._range_data)
@@ -394,8 +410,6 @@ class Manifest:
         return deepcopy(self)
 
 
-# The clock filter reads, once per call, for the time of the folders it
-# changes. Tests set it.
 def _by_reference(m: Manifest) -> dict[str, C4ID | None]:
     """The folders *m* carries by reference, path -> stated C4 ID.
 
@@ -439,17 +453,82 @@ def _refuse_fragment(m: Manifest, what: str) -> None:
         )
 
 
+def _one_line_folders(m: Manifest) -> list[tuple[str, Entry]]:
+    """The folders of *m* whose C4 ID names a listing that isn't here: a
+    C4 ID other than the empty listing's, and no children listed. Each with
+    its path. As the Go reference's carriedByRef: unlike ``_by_reference``
+    it leaves out a folder with no C4 ID.
+    """
+    out: list[tuple[str, Entry]] = []
+    for i, (path, e) in enumerate(m._flat_entries()):
+        if not e.is_dir() or e.c4id is None or e.c4id.is_nil():
+            continue
+        if i + 1 < len(m.entries) and m.entries[i + 1].depth > e.depth:
+            continue  # its children are listed
+        if str(e.c4id) != _EMPTY_LISTING_ID:
+            out.append((path, e))
+    return out
+
+
+def _cant_look_inside(what: str, folders: dict[str, C4ID | None]) -> ValueError:
+    """The refusal of an operation whose answer depends on what folders
+    carried by reference hold, naming each by its full path."""
+    lines = [
+        f"  {path.rstrip('/')}/: {c4id if c4id is not None else 'no C4 ID, size unknown'}"
+        for path, c4id in sorted(folders.items())
+    ]
+    return ValueError(
+        f"{what} can't look inside {len(lines)} folder{'' if len(lines) == 1 else 's'} "
+        "carried by reference (no children listed), and c4py reads no store for "
+        "listings; give a description that lists their children (c4 cat -r):\n"
+        + "\n".join(lines)
+    )
+
+
+def _refuse_one_line_folders(m: Manifest, what: str) -> None:
+    """Refuse a manifest holding any folder by reference, for a function
+    whose answer covers everything the manifest describes."""
+    unseen = _one_line_folders(m)
+    if unseen:
+        raise _cant_look_inside(what, {p: e.c4id for p, e in unseen})
+
+
+def _selects_all_in(pattern: str, folder: str) -> bool:
+    """Whether a filter pattern matches every path under *folder*: it ends
+    in ``*``, which matches any text, and matches as far as the folder's
+    slash."""
+    return pattern.endswith("*") and fnmatch(folder + "/", pattern)
+
+
+def _may_reach_in(pattern: str, folder: str) -> bool:
+    """Whether a filter pattern may match a path under *folder*, by its
+    literal text before the first special character."""
+    pattern, inside = os.path.normcase(pattern), os.path.normcase(folder + "/")  # as fnmatch
+    n = next((i for i, ch in enumerate(pattern) if ch in "*?["), len(pattern))
+    if n == len(pattern):  # one path exactly
+        return pattern.startswith(inside) and pattern != inside
+    literal = pattern[:n]
+    return literal.startswith(inside) or inside.startswith(literal)
+
+
+# The clock filter reads, once per call, for the time of the folders it
+# changes. Tests set it.
 def _filter_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _derive_dirs(entries: list[Entry], dirs: list[tuple[int, object]], now: datetime) -> None:
+def _derive_dirs(
+    entries: list[Entry],
+    dirs: list[tuple[int, object]],
+    changed_time: Callable[[int], datetime],
+) -> None:
     """Give each folder in dirs (an index into entries, with the C4 ID its
     line stated) the size and C4 ID derived from what entries hold under it:
     its C4 ID is that of its one-level listing, its size derived from its
     children. A folder whose derived C4 ID equals its stated one is unchanged
-    and keeps its stated time, a null one included; any other takes now. No
-    time is derived from contents. It is the one derivation filter and merge
+    and keeps its stated time, a null one included; any other takes
+    changed_time(index), asked once the folder has its derived C4 ID. No time
+    is derived from contents. It is the one derivation filter and merge
     share, as the Go reference's deriveDirs.
     """
     from .scanner import _compute_dir_id
@@ -465,7 +544,7 @@ def _derive_dirs(entries: list[Entry], dirs: list[tuple[int, object]], now: date
         folder.size = NULL_SIZE
         folder.size = _calculate_directory_size(folder, children)
         if folder.c4id != stated[i]:
-            folder.timestamp = now
+            folder.timestamp = changed_time(i)
 
 
 def range_data_for(

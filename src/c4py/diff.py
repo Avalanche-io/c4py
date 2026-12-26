@@ -27,13 +27,24 @@ Reference: github.com/Avalanche-io/c4/c4m/operations.go
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from .entry import Entry
 from .id import C4ID
-from .manifest import Manifest, _by_reference, _derive_dirs, _refuse_fragment, range_data_for
+from .manifest import (
+    _EMPTY_LISTING_ID,
+    Manifest,
+    _by_reference,
+    _cant_look_inside,
+    _derive_dirs,
+    _get_directory_children,
+    _one_line_folders,
+    _refuse_fragment,
+    range_data_for,
+)
 
 
 @dataclass
@@ -149,12 +160,36 @@ def diff(a: Manifest, b: Manifest) -> DiffResult:
         ValueError: either manifest is a fragment (its ``base`` is set),
             naming the base. A fragment is a patch over a base kept
             elsewhere, not a tree; apply it to the state it names first
-            (``apply_patch``).
+            (``apply_patch``). Also raised, naming each, for a folder both
+            have by different C4 IDs that either carries by reference (its
+            line, no children listed): what it holds isn't here to compare.
+            By one C4 ID it is the same folder, in whichever form, and
+            nothing under it differs. Through 1.0.28 such a folder was taken
+            for empty, and the files the other side lists there were
+            reported as added or removed.
     """
     _refuse_fragment(a, "diff")
     _refuse_fragment(b, "diff")
     a_map = _entry_paths(a.entries)
     b_map = _entry_paths(b.entries)
+
+    refs = {id(e) for m in (a, b) for _, e in _one_line_folders(m)}
+    blind: dict[str, C4ID | None] = {}
+    same: set[str] = set()
+    for path, entry_a in a_map.items():
+        other = b_map.get(path)
+        if other is None or not entry_a.is_dir() or not other.is_dir():
+            continue
+        if id(entry_a) not in refs and id(other) not in refs:
+            continue
+        if entry_a.c4id == other.c4id:
+            same.add(path)
+        else:
+            blind[path] = entry_a.c4id if id(entry_a) in refs else other.c4id
+    if blind:
+        raise _cant_look_inside("diff", blind)
+    if same:
+        a_map, b_map = _without_under(a_map, same), _without_under(b_map, same)
 
     result = DiffResult()
 
@@ -177,6 +212,18 @@ def diff(a: Manifest, b: Manifest) -> DiffResult:
     return result
 
 
+def _without_under(by_path: dict[str, Entry], folders: set[str]) -> dict[str, Entry]:
+    """by_path, in tree order, without what lies under any of folders."""
+    out: dict[str, Entry] = {}
+    skip = ""
+    for path, e in by_path.items():
+        if skip and path.startswith(skip):
+            continue
+        skip = path if path in folders else ""
+        out[path] = e
+    return out
+
+
 def _refuse_blind(old: Manifest, new: Manifest) -> None:
     """Refuse to write a patch that would have to look inside a folder
     carried by reference (a folder line with no children listed).
@@ -196,20 +243,14 @@ def _refuse_blind(old: Manifest, new: Manifest) -> None:
     old_ref, new_ref = _by_reference(old), _by_reference(new)
     old_dirs = {p for p, e in old._flat_entries() if e.is_dir()}
     new_dirs = {p for p, e in new._flat_entries() if e.is_dir()}
-    blind = []
+    blind: dict[str, C4ID | None] = {}
     for path in sorted((set(old_ref) | set(new_ref)) & old_dirs & new_dirs):
         a, b = old_ref.get(path, False), new_ref.get(path, False)
         if a is not False and b is not False and a is not None and a == b:
             continue  # the same folder by reference on both sides
-        c4id = a if a is not False else b
-        blind.append(f"  {path}/: {c4id if c4id is not None else 'no C4 ID, size unknown'}")
+        blind[path] = old_ref[path] if path in old_ref else new_ref[path]
     if blind:
-        raise ValueError(
-            f"patch_diff can't look inside {len(blind)} folder"
-            f"{'' if len(blind) == 1 else 's'} carried by reference (no children "
-            "listed), and c4py reads no store for listings; give both sides "
-            "with their children listed:\n" + "\n".join(blind)
-        )
+        raise _cant_look_inside("patch_diff", blind)
 
 
 def patch_diff(old: Manifest, new: Manifest) -> str:
@@ -365,8 +406,9 @@ def _build_patch_tree(entries: list[Entry]) -> _PatchNode:
     return root
 
 
-def _apply_patch_tree(base: _PatchNode, patch: _PatchNode) -> None:
-    """Recursively apply patch changes to a base tree."""
+def _apply_patch_tree(base: _PatchNode, patch: _PatchNode, folder: str = "") -> None:
+    """Recursively apply patch changes to a base tree. ``folder`` is the
+    base node's path, "" at the root."""
     for name, p_node in list(patch.children.items()):
         b_node = base.children.get(name)
 
@@ -387,13 +429,24 @@ def _apply_patch_tree(base: _PatchNode, patch: _PatchNode) -> None:
                 del base.children[name]
                 continue
 
+        # The patch lists only what changes in a folder. Where the base
+        # carries that folder by reference, the rest of it can't be seen,
+        # and the patch's children would be taken for all of it.
+        was = b_node.entry
+        if (p_node.children and not b_node.children
+                and was is not None and was.is_dir()
+                and p_node.entry is not None and p_node.entry.is_dir()
+                and was.c4id is not None and not was.c4id.is_nil()
+                and str(was.c4id) != _EMPTY_LISTING_ID):
+            raise _cant_look_inside("apply_patch", {folder + name: was.c4id})
+
         # Clobber — replace entry
         b_node.entry = p_node.entry
 
         # For directories, recurse to apply child-level changes
         if (b_node.entry is not None and b_node.entry.is_dir()
                 and p_node.entry is not None and p_node.entry.is_dir()):
-            _apply_patch_tree(b_node, p_node)
+            _apply_patch_tree(b_node, p_node, folder + name)
 
 
 def _flatten_patch_tree(node: _PatchNode, depth: int, result: list[Entry]) -> None:
@@ -441,6 +494,10 @@ def apply_patch(base: Manifest, patch_entries: list[Entry] | Manifest) -> Manife
             onto the state it names is that fragment made whole. Through
             1.0.27 the named state was never checked, so a patch made
             for one tree was applied to another, an empty one included.
+            Also raised, naming it, for a folder ``base`` carries by
+            reference (its line and C4 ID, no children listed) that the
+            patch changes something under. Through 1.0.28 the result held
+            only what the patch named there.
     """
     _refuse_fragment(base, "apply_patch")
     if isinstance(patch_entries, Manifest) and patch_entries.base is not None:
@@ -657,6 +714,158 @@ def _report_kind_clashes(
             conflicts.append(Conflict(path=p, local_entry=loc, remote_entry=rem))
 
 
+def _refuse_unseen(
+    base: Manifest,
+    local: Manifest,
+    remote: Manifest,
+    base_map: dict[str, Entry],
+    local_map: dict[str, Entry],
+    remote_map: dict[str, Entry],
+) -> None:
+    """Refuse a merge whose answer depends on what a folder carried by
+    reference holds, naming each such folder. As the Go reference's
+    unseenInMerge."""
+    ms = (base, local, remote)
+    maps = (base_map, local_map, remote_map)
+    refs = [{id(e) for _, e in _one_line_folders(m)} for m in ms]
+    if not any(refs):
+        return
+    unseen: dict[str, C4ID | None] = {}
+    for p in sorted(set().union(*maps)):
+        lines = [m.get(p) for m in maps]
+        if not any(e is not None and e.is_dir() for e in lines):
+            continue
+        by_ref = [e is not None and id(e) in ref for e, ref in zip(lines, refs)]
+
+        def is_whole(n: int, p: str = p) -> bool:
+            e = maps[n][p]
+            at = next(i for i, x in enumerate(ms[n].entries) if x is e)
+            children = _get_directory_children(ms[n].entries, e, at)
+            return bool(children) and _listing_id(children) == e.c4id
+
+        if _needs_listing(lines, by_ref, is_whole):
+            unseen[p] = next(e.c4id for e, r in zip(lines, by_ref) if r and e is not None)
+    if unseen:
+        raise _cant_look_inside("merge", unseen)
+
+
+def _needs_listing(
+    lines: list[Entry | None], by_ref: list[bool], is_whole: Callable[[int], bool]
+) -> bool:
+    """Whether merging one folder needs the listing of one carried by
+    reference. ``lines`` is its line in base, local and remote (None where
+    an input lacks it), ``by_ref`` which of them carry it by reference, and
+    ``is_whole(n)`` says whether what input n lists under it is the listing
+    its C4 ID names. _share_listings has run. It does not where:
+
+    - only one side has the folder and the base doesn't: its line is kept;
+    - the base doesn't have it, and both sides have the same folder by C4
+      ID, which one of them lists: what it lists is the result;
+    - every input that has it carries the same folder, by C4 ID: its line is
+      kept, or it is gone where one side removed it;
+    - the base and one side carry the same folder and the other side's is
+      listed: that side's folder is the result, whole.
+
+    As the Go reference's needsListing.
+    """
+    b, loc, r = lines
+    b_ref, loc_ref, r_ref = by_ref
+    if not any(by_ref) or (b is None and (loc is None or r is None)):
+        return False
+    if all(ref or e is None for e, ref in zip(lines, by_ref)):
+        return len({e.c4id for e in lines if e is not None}) > 1
+    if loc is None or r is None:
+        return True
+    if b is None:
+        return loc.c4id != r.c4id or not is_whole(2 if loc_ref else 1)
+    if b_ref:
+        if loc_ref:
+            return b.c4id != loc.c4id
+        if r_ref:
+            return b.c4id != r.c4id
+    return True
+
+
+def _share_listings(*inputs: Manifest) -> list[Manifest]:
+    """The inputs, with every folder one of them carries by reference listed
+    from another that lists the folder at the same path with the same C4 ID:
+    one C4 ID is one listing. The children are checked against it before they
+    are used, and a listing that names a folder with a null C4 ID is never
+    shared: what that folder holds was never stated, so two inputs with this
+    listing can still differ in it. The inputs are not changed. As the Go
+    reference's shareListings."""
+    ms = list(inputs)
+    shared = True
+    while shared:
+        shared = False
+        wanted = {path for m in ms for path, _ in _one_line_folders(m)}
+        if not wanted:
+            break
+        listed: dict[str, list[list[Entry]]] = {}  # path -> each input's children there
+        for m in ms:
+            for i, (path, e) in enumerate(m._flat_entries()):
+                if path not in wanted or not e.is_dir() or e.c4id is None or e.c4id.is_nil():
+                    continue
+                children = _get_directory_children(m.entries, e, i)
+                if children and all(
+                    not c.is_dir() or (c.c4id is not None and not c.c4id.is_nil())
+                    for c in children
+                ):
+                    listed.setdefault(path, []).append(children)
+        for n, m in enumerate(ms):
+            found: dict[int, list[Entry]] = {}
+            for path, e in _one_line_folders(m):
+                for children in listed.get(path, []):
+                    # Another listing is another folder, or this one in part.
+                    if _listing_id(children) == e.c4id:
+                        found[id(e)] = children
+                        break
+            if not found:
+                continue
+            grown = Manifest()
+            for e in m.entries:
+                grown.entries.append(e)
+                grown.entries.extend(deepcopy(found.get(id(e), [])))
+            grown._range_data = m._range_data
+            ms[n] = grown
+            shared = True
+    return ms
+
+
+def _listing_id(children: list[Entry]) -> C4ID:
+    """The C4 ID of the listing that holds one folder's children."""
+    listing = Manifest(entries=deepcopy(children))
+    for e in listing.entries:
+        e.depth = 0
+    return listing.compute_c4id()
+
+
+def _carried_whole(path: str, inputs: list[tuple[dict[str, Entry], set[int]]]) -> bool:
+    """Whether the folder at path, which the merge result lists nothing
+    under, is what each input that has it says: nothing listed under it there
+    either, and one C4 ID throughout. (Where one of them is null, what the
+    folder holds was never stated, and its line is kept.) Each input is its
+    entries by path and the id() of those that list children. As the Go
+    reference's carriedWhole."""
+    ids: list[C4ID | None] = []
+    for by_path, parents in inputs:
+        e = by_path.get(path)
+        if e is None:
+            continue
+        if id(e) in parents:
+            return False
+        ids.append(None if e.c4id is None or e.c4id.is_nil() else e.c4id)
+    return None in ids or len(set(ids)) <= 1
+
+
+def _parents(m: Manifest) -> set[int]:
+    """The id() of every folder of *m* that lists children."""
+    return {
+        id(e) for e, after in zip(m.entries, m.entries[1:])
+        if e.is_dir() and after.depth > e.depth
+    }
+
+
 def _conflict_name(path: str) -> str:
     """Append '.conflict' to a path, preserving directory trailing slash."""
     if path.endswith("/"):
@@ -769,9 +978,22 @@ def merge(
     which no folder can hold, so resolve every conflict before using it. A
     file whose C4 ID is null is the same change as another only when their
     lines are identical. Every folder the merge changes has the size and C4
-    ID derived from what the result holds and the time of the merge; a
-    folder it doesn't change, and one carried by reference, keep their
-    lines.
+    ID derived from what the result holds and the time of the merge. A
+    folder whose derived C4 ID equals the same folder's in any input is
+    unchanged and keeps that input's time, a null one included; through
+    1.0.28 one unchanged from the remote side alone took the merge's time.
+
+    A folder carried by reference (its line and C4 ID, no children listed)
+    is merged as it stands where the answer doesn't depend on what it holds:
+    both sides have it by one C4 ID, only one side has it, or the base and
+    one side carry it unchanged and the other side lists it. A listing one
+    input has answers for the same folder in another. Otherwise merge
+    refuses. Through 1.0.28 such a folder was taken for an empty one and its
+    files were left out, silently.
+
+    A folder the merge leaves with nothing in it is an empty folder, size 0
+    with the empty listing's C4 ID. Through 1.0.28 it kept its line, C4 ID
+    included, and so read as the folder it had been, by reference.
 
     Equivalent to: c4 merge path1 path2
 
@@ -789,16 +1011,21 @@ def merge(
         ValueError: any of the three is a fragment (its ``base`` is set),
             naming the base. Through 1.0.27 a fragment was merged
             as the tree of its section alone, and the result read as whole.
+            Also raised, naming each, for a folder carried by reference
+            whose contents the answer depends on: c4py reads no store for
+            listings.
     """
     for m in (base, local, remote):
         if m is not None:
             _refuse_fragment(m, "merge")
     if base is None:
         base = Manifest()
+    base, local, remote = _share_listings(base, local, remote)
 
     base_map = _entry_paths(base.entries)
     local_map = _entry_paths(local.entries)
     remote_map = _entry_paths(remote.entries)
+    _refuse_unseen(base, local, remote, base_map, local_map, remote_map)
 
     # Collect all unique paths
     all_paths = sorted(
@@ -871,15 +1098,32 @@ def merge(
 
     result = _rebuild_manifest(merged)
     # Every folder the merge changes has the size and C4 ID derived from
-    # what the result holds and the time of the merge; one it doesn't
-    # change, and one carried by reference (no children listed), keep their
-    # lines. Through 1.0.26 a merged folder kept one input's line.
+    # what the result holds. One that is then the same folder as an input's,
+    # by C4 ID, is unchanged and keeps that input's time: the line it was
+    # merged from first, then local, remote and base. Any other takes the
+    # time of the merge. One that lists nothing keeps its line where every
+    # input gives it that way, and is otherwise a folder the merge emptied.
+    # Through 1.0.26 a merged folder kept one input's line.
     entries = result.entries
-    dirs = [
-        (i, e.c4id) for i, e in enumerate(entries)
-        if e.is_dir() and i + 1 < len(entries) and entries[i + 1].depth > e.depth
+    paths = sorted(merged)  # the order _rebuild_manifest gives the entries
+    inputs = [
+        (local_map, _parents(local)), (remote_map, _parents(remote)), (base_map, _parents(base))
     ]
-    _derive_dirs(entries, dirs, _merge_now().astimezone(timezone.utc).replace(microsecond=0))
+    parents = _parents(result)
+    dirs: list[tuple[int, object]] = [
+        (i, e.c4id) for i, e in enumerate(entries)
+        if e.is_dir() and (id(e) in parents or not _carried_whole(paths[i], inputs))
+    ]
+    now = _merge_now().astimezone(timezone.utc).replace(microsecond=0)
+
+    def changed_time(i: int) -> datetime:
+        for by_path, _ in inputs:
+            e = by_path.get(paths[i])
+            if e is not None and e.c4id == entries[i].c4id:
+                return e.timestamp
+        return now
+
+    _derive_dirs(entries, dirs, changed_time)
     # The ID lists of the ranges the result holds, from whichever input
     # carried them, as Go's Merge keeps them (c4 #159). _rebuild_manifest
     # works from entries only; through 2026-11-13 the lists were dropped.

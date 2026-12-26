@@ -26,7 +26,7 @@ from pathlib import Path
 
 from .decoder import _refuse_base, load
 from .encoder import dump
-from .manifest import Manifest
+from .manifest import Manifest, _refuse_one_line_folders
 from .store import FSStore, Store, open_store
 
 
@@ -64,6 +64,13 @@ def pool(
 
     Returns:
         ``PoolResult`` with counts of copied / skipped / missing objects.
+
+    Raises:
+        ValueError: the c4m names an external base, or carries a folder by
+            reference (its line and C4 ID, no children listed), naming it:
+            the files in it can't be seen, so the bundle would lack them.
+            Nothing is written. Through 1.0.28 they were left out and not
+            counted as missing.
     """
     manifest, c4m_path = _resolve_manifest_and_path(manifest_or_path)
     output_dir = Path(output_dir)
@@ -167,6 +174,8 @@ def _resolve_manifest_and_path(
     # A bundle of a c4m naming an external base would lack the base's
     # objects: refused, naming the base.
     _refuse_base(m, "pool")
+    # So would one of a c4m that doesn't list what a folder holds.
+    _refuse_one_line_folders(m, "pool")
     return m, path
 
 

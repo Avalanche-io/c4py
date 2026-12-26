@@ -171,6 +171,11 @@ for info in c4py.log_chain(final):
 whole = c4py.apply_patch(c4py.load("base.c4m"), c4py.load("fragment.c4m"))
 ```
 
+A c4m can also give a folder as one line, its C4 ID with nothing listed under
+it. c4py reads no store for listings, so `merge`, `filter`, `diff`, `patch_diff`,
+`apply_patch`, `pool` and `verify_tree` raise `ValueError`, naming the folder, when their answer depends
+on what it holds. `c4 cat -r` writes a description that lists every folder.
+
 ### Validation
 
 ```python

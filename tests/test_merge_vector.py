@@ -7,7 +7,8 @@ conflicts in conflicts.txt).
 
 Through 1.0.26 merge reported no file-and-folder clash, took two files whose
 C4 IDs are null for the same change, and left a folder it changed with one
-input's size and C4 ID.
+input's size and C4 ID. Through 1.0.28 a folder unchanged from the remote side
+alone took the merge's time (remote-holds-more).
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ def test_has_every_case():
     assert CASES == [
         "content", "flat-add", "folder-both-add", "kind-deep",
         "kind-dir-file", "kind-file-dir", "nested",
-        "null-id", "null-id-hardlink", "null-id-swapped",
+        "null-id", "null-id-hardlink", "null-id-swapped", "remote-holds-more",
     ]
 
 

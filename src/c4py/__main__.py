@@ -78,10 +78,10 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         # diff reads no store for a base: a c4m naming one is refused.
         _refuse_base(old_manifest, "diff")
         _refuse_base(new_manifest, "diff")
+        result = diff(old_manifest, new_manifest)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    result = diff(old_manifest, new_manifest)
 
     if result.is_empty:
         print("no differences")

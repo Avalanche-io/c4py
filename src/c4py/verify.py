@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .id import C4ID, identify_file
-from .manifest import Manifest
+from .manifest import Manifest, _refuse_one_line_folders
 
 
 @dataclass
@@ -60,6 +60,13 @@ def verify_tree(
 
     Returns:
         VerifyReport with ok, missing, corrupt, and extra lists
+
+    Raises:
+        ValueError: the c4m names an external base, or carries a folder by
+            reference (its line and C4 ID, no children listed), naming it:
+            what it should hold can't be seen. Through 1.0.28 a directory
+            with such a folder gone verified, and one with it intact had
+            its files reported as extra.
     """
     from .decoder import _refuse_base, load
 
@@ -70,6 +77,7 @@ def verify_tree(
         manifest = manifest_or_path
     # A c4m naming an external base describes a tree this can't see.
     _refuse_base(manifest, "verify")
+    _refuse_one_line_folders(manifest, "verify")
 
     directory = Path(directory).resolve()
 
